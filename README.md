@@ -32,7 +32,7 @@ SpiritMasterTraitFilter/
 
 ## Compatibility and diagnostics
 
-The mod uses ACS's recurring `OnStep(dt)` callback. It listens for `_Event.WindowEvent` to identify the live recruitment window. The listener is registered as a bound mod method; the callback signature follows the ACS pattern `function Mod:OnWindowEvent(thing, objects)`. Version 0.5 corrects an argument-offset bug in the previous release that prevented the handler from reading the window payload.
+The mod uses ACS's recurring `OnStep(dt)` callback. It listens for `_Event.WindowEvent` to identify the live recruitment window. The listener is registered as a bound mod method; the callback signature follows the ACS pattern `function Mod:OnWindowEvent(thing, objects)`. Version 0.5 corrected an argument-offset bug in the event handler. Version 0.6 routes trait checkbox and favorite-star clicks through transparent FairyGUI `GGraph` hit targets, matching the event mechanism used by the working mode buttons instead of relying on `GTextField.onClick`.
 
 The recruitment data still depends on the game's `_shownpclist` field and the FairyGUI list at `UIInfo.m_n355.m_n355`. The UI is based on ACS modding patterns used by community recruitment mods, including [SkillLevelInRecruitment](https://github.com/iguanacore/iguana_acs_functions/blob/main/source/iguana_acs_functions/SkillLevelInRecruitment.cs).
 
@@ -42,5 +42,6 @@ The runtime game is not available in this build environment, so this release has
 - `WindowEvent callback received its first invocation.`
 - `Detected Spirit Master Hall through WindowEvent`
 - `Spirit Master Hall detected; preparing the filter control.`
+- After the first checkbox or star interaction: `First trait control click received: ...`.
 
 If the hall's window class is named differently on your game build, the mod logs up to twelve other window names. If the callback is still not reached, the log will distinguish that from a name mismatch. If the button appears but trait matching is wrong, press F9 and provide the generated debug file.
