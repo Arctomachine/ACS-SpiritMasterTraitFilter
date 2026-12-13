@@ -2,7 +2,7 @@
   "Name": "SpiritMasterTraitFilter",
   "DisplayName": "Spirit Master Hall Trait Filter",
   "GameVersion": 1.177,
-  "Version": 0.99,
+  "Version": 1.00,
   "Desc": "Filter Spirit Master Hall recruits by traits using ALL/ANY matching. Opens expanded by default and includes favorites for rare traits.",
   "Author": "OpenAI",
   "Tags": ["Function", "Usability"],
