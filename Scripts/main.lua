@@ -50,7 +50,8 @@ local state = {
     loggedWindowEventCount = 0,
     stepLogged = false,
     windowLogged = false,
-    rootLogged = false
+    rootLogged = false,
+    firstControlClickLogged = false
 }
 
 local function logInfo(message)
@@ -611,6 +612,30 @@ local function addText(parent, content, x, y, w, h, size, color, onClick)
     return text
 end
 
+local function addClickTarget(parent, x, y, w, h, onClick)
+    -- GTextField.onClick does not reliably receive pointer input in this
+    -- FairyGUI setup. Use a transparent GGraph hit target, like the working
+    -- AND/OR controls, layered above the text.
+    local graph = CS.FairyGUI.GGraph()
+    local transparentLine = CS.UnityEngine.Color(0, 0, 0, 0)
+    local transparentFill = CS.UnityEngine.Color(0, 0, 0, 0.01)
+    graph:DrawRect(w, h, 0, transparentLine, transparentFill)
+    graph:SetXY(x, y)
+    graph.touchable = true
+    parent:AddChild(graph)
+    graph.onClick:Add(function(context)
+        onClick()
+    end)
+    return graph
+end
+
+local function logFirstControlClick(kind, traitId)
+    if not state.firstControlClickLogged then
+        state.firstControlClickLogged = true
+        logInfo("First trait control click received: " .. tostring(kind) .. " " .. tostring(traitId))
+    end
+end
+
 local function addButton(parent, text, x, y, w, h, onClick, active)
     local line = CS.UnityEngine.Color(0.65, 0.53, 0.36, 1)
     local fill
@@ -702,8 +727,15 @@ local function refreshPanel()
             labelColor = CS.UnityEngine.Color(0.43, 0.41, 0.38, 1)
         end
 
-        addText(panel, checkText .. trait.label, 14, rowY, 218, 23, 12, labelColor,
-            canSelect and function()
+        addText(panel, checkText .. trait.label, 14, rowY, 218, 23, 12, labelColor, nil)
+
+        local starColor = favorite and CS.UnityEngine.Color(0.98, 0.78, 0.25, 1)
+            or CS.UnityEngine.Color(0.58, 0.55, 0.49, 1)
+        addText(panel, favorite and "★" or "☆", 237, rowY, 26, 23, 15, starColor, nil)
+
+        if canSelect then
+            addClickTarget(panel, 12, rowY, 220, 23, function()
+                logFirstControlClick("checkbox", traitId)
                 if state.selected[traitId] then
                     state.selected[traitId] = nil
                 else
@@ -711,24 +743,23 @@ local function refreshPanel()
                 end
                 applyFilter()
                 refreshPanel()
-            end or nil)
-
-        local starColor = favorite and CS.UnityEngine.Color(0.98, 0.78, 0.25, 1)
-            or CS.UnityEngine.Color(0.58, 0.55, 0.49, 1)
-        addText(panel, favorite and "★" or "☆", 237, rowY, 26, 23, 15, starColor,
-            function()
-                if state.favorites[traitId] then
-                    state.favorites[traitId] = nil
-                    if not state.available[traitId] then
-                        state.selected[traitId] = nil
-                    end
-                else
-                    state.favorites[traitId] = true
-                end
-                saveFavorites()
-                applyFilter()
-                refreshPanel()
             end)
+        end
+
+        addClickTarget(panel, 235, rowY, 30, 23, function()
+            logFirstControlClick("favorite", traitId)
+            if state.favorites[traitId] then
+                state.favorites[traitId] = nil
+                if not state.available[traitId] then
+                    state.selected[traitId] = nil
+                end
+            else
+                state.favorites[traitId] = true
+            end
+            saveFavorites()
+            applyFilter()
+            refreshPanel()
+        end)
     end
 
     local availableCount = 0
