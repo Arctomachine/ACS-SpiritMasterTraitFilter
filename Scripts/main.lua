@@ -156,22 +156,24 @@ local function loadFeatureRegistry()
         return false
     end
 
-    local normalType = nil
-    pcall(function()
-        normalType = CS.XiaWorld.g_emFeatureType.Normal
-    end)
-
     local registry = {}
     local hiddenFeatureIds = {}
     local hiddenInUiCount = 0
     local unnamedCount = 0
     local excludedCount = 0
+    local nonNormalCount = 0
+
+    local normalType = nil
+    pcall(function()
+        normalType = CS.XiaWorld.g_emFeatureType.Normal
+    end)
+
     local function addDefinition(key, definition)
         if key == nil or definition == nil then return end
         local id = tostring(key)
 
-        -- Record hidden definitions regardless of feature type. A recruit can
-        -- contain non-normal/internal entries that are not shown on its card.
+        -- HideInUI is the game's explicit signal that a feature is not shown
+        -- in the normal UI. Record it before considering any feature category.
         local hideInUi = safeGet(definition, "HideInUI")
         if isTrueValue(hideInUi) then
             hiddenFeatureIds[id] = true
@@ -179,44 +181,52 @@ local function loadFeatureRegistry()
             return
         end
 
+        -- NoHair is present in NPC.FeatureList but is not rendered as a
+        -- recruit-card trait. Keep this explicit card-specific exception.
         if CARD_FILTER_EXCLUDED_FEATURES[id] then
             excludedCount = excludedCount + 1
             return
         end
 
         local featureType = safeGet(definition, "Type")
-        if normalType ~= nil and featureType ~= normalType then
-            return
+        if normalType ~= nil and featureType ~= nil and featureType ~= normalType then
+            nonNormalCount = nonNormalCount + 1
         end
 
         local displayName = safeGet(definition, "DisplayName")
+        local label = (displayName ~= nil and tostring(displayName) ~= "")
+            and tostring(displayName) or id
+
+        registry[id] = {
+            id = id,
+            label = label,
+            featureType = featureType
+        }
         if displayName == nil or tostring(displayName) == "" then
             unnamedCount = unnamedCount + 1
-            return
         end
-        registry[id] = { id = id, label = tostring(displayName) }
     end
 
-    -- ACS FeatureMgr returns a map of feature ID -> feature definition.
-    local pairsOk = pcall(function()
+    -- Read via pairs where supported, then always merge the .NET enumerator.
+    -- Some xLua dictionary adapters expose only part of the definitions to pairs().
+    pcall(function()
         for key, definition in pairs(definitions) do
             addDefinition(key, definition)
         end
     end)
 
-    -- Fall back to the .NET dictionary enumerator on xLua builds where pairs()
-    -- does not expose the generic dictionary.
-    if not pairsOk or next(registry) == nil then
-        pcall(function()
-            local enumerator = definitions:GetEnumerator()
-            while enumerator:MoveNext() do
-                local current = enumerator.Current
-                addDefinition(safeGet(current, "Key"), safeGet(current, "Value"))
-            end
-        end)
-    end
+    local enumeratorOk, enumeratorError = pcall(function()
+        local enumerator = definitions:GetEnumerator()
+        while enumerator:MoveNext() do
+            local current = enumerator.Current
+            addDefinition(safeGet(current, "Key"), safeGet(current, "Value"))
+        end
+    end)
 
     if next(registry) == nil then
+        if not enumeratorOk then
+            logWarning("Could not enumerate NpcMgr.FeatureMgr definitions: " .. tostring(enumeratorError))
+        end
         return false
     end
 
@@ -225,12 +235,12 @@ local function loadFeatureRegistry()
     state.featureRegistryLoaded = true
     local count = 0
     for _ in pairs(registry) do count = count + 1 end
-    logInfo("Loaded " .. tostring(count) .. " normal card-filter traits from NpcMgr.FeatureMgr; "
+    logInfo("Loaded " .. tostring(count) .. " card-visible feature definitions from NpcMgr.FeatureMgr; "
+        .. tostring(nonNormalCount) .. " non-Normal categories included, "
         .. tostring(hiddenInUiCount) .. " hidden, " .. tostring(excludedCount)
-        .. " explicitly excluded and " .. tostring(unnamedCount) .. " unnamed definitions skipped.")
+        .. " explicitly excluded and " .. tostring(unnamedCount) .. " labels using feature IDs.")
     return true
 end
-
 local function detectTraits(npc)
     -- ACS Lua mods commonly read npc.FeatureList directly; other scripts use
     -- npc.PropertyMgr.FeatureList. Try both because xLua exposure varies.
@@ -301,16 +311,15 @@ local function detectTraits(npc)
                 hasVisibleFeature = true
                 local option = state.featureRegistry[featureId]
 
-                -- If the registry is not available yet, retain the discovered
-                -- ID as a temporary fallback label rather than guessing.
-                if option == nil and not state.featureRegistryLoaded then
-                    option = { id = featureId, label = featureId }
+                -- A non-hidden ID on a recruit is itself evidence of a
+                -- selectable card feature. Keep it even if a mod supplied an
+                -- incomplete definition file or FeatureMgr has no definition.
+                if option == nil then
+                    option = { id = featureId, label = featureId, unresolved = true }
                     state.featureRegistry[featureId] = option
                 end
 
-                if option ~= nil then
-                    found[featureId] = true
-                end
+                found[featureId] = true
             end
         end
     end
@@ -654,10 +663,22 @@ local function recalculateAvailability()
     end
     state.available = available
 
+    -- Show the complete card-visible feature catalogue, not just traits
+    -- present in today's random recruit batch or traits already favorited.
     local optionMap = { [NO_TRAIT.id] = NO_TRAIT }
     for featureId, option in pairs(state.featureRegistry) do
-        if available[featureId] or state.selected[featureId] or isTraitFavorite(option) then
+        optionMap[featureId] = option
+    end
+    -- Preserve any current/selected option that was discovered dynamically.
+    for featureId, _ in pairs(available) do
+        local option = state.featureRegistry[featureId]
+        if option ~= nil then
             optionMap[featureId] = option
+        end
+    end
+    for featureId, selected in pairs(state.selected) do
+        if selected and state.featureRegistry[featureId] ~= nil then
+            optionMap[featureId] = state.featureRegistry[featureId]
         end
     end
 
