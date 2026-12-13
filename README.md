@@ -36,7 +36,7 @@ The mod uses ACS's recurring `OnStep(dt)` callback. It listens for `_Event.Windo
 
 Recruit data comes from `_shownpclist`, and traits are read directly from each NPC's `FeatureList` (`FeatureList[i].Name`), with `PropertyMgr.FeatureList` and collection-enumerator fallbacks, not inferred from card text. The filter checkboxes are populated from normal feature IDs found on current candidates, with favorites and selected filters retained when those definitions are absent from the current pool. The two default favorites from older versions (Dragon blood and Demon blood) are migrated by display name. The FairyGUI cards come from `UIInfo.m_n355.m_n355`. The UI is based on ACS modding patterns used by community recruitment mods, including [SkillLevelInRecruitment](https://github.com/iguanacore/iguana_acs_functions/blob/main/source/iguana_acs_functions/SkillLevelInRecruitment.cs).
 
-The runtime game is not available in this build environment, so this release has not been live-tested. After opening the hall, the log should show:
+Version 0.91 adds a .NET List enumerator fallback for reading `_shownpclist` and logs the exact stage if recruitment synchronization fails (for example, missing `UIInfo.m_n355.m_n355`, mismatched `numItems` and NPC count, or a failed `GetChildAt`). The runtime game is not available in this build environment, so this release has not been live-tested. After opening the hall, the log should show:
 
 - `Registered ACS WindowEvent listener.`
 - `WindowEvent callback received its first invocation.`
