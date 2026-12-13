@@ -702,7 +702,7 @@ local function refreshPanel()
         refreshPanel()
     end, state.mode == "OR")
 
-    addText(panel, "Select traits; use the star to keep rare traits selectable.",
+    addText(panel, "Select traits to filter; star a trait to save it as a favorite.",
         13, 61, 252, 18, 10, CS.UnityEngine.Color(0.66, 0.63, 0.57, 1), nil)
 
     for i = 1, #TRAITS do
@@ -743,9 +743,6 @@ local function refreshPanel()
             logFirstControlClick("favorite", traitId)
             if state.favorites[traitId] then
                 state.favorites[traitId] = nil
-                if not state.available[traitId] then
-                    state.selected[traitId] = nil
-                end
             else
                 state.favorites[traitId] = true
             end
