@@ -932,6 +932,9 @@ end
 
 local function addText(parent, content, x, y, w, h, size, color, onClick)
     local text = CS.FairyGUI.GTextField()
+    -- GTextField defaults to AutoSizeType.Both. Disable that before setting
+    -- content so SetSize creates a real layout box for alignment and clipping.
+    safeSet(text, "autoSize", CS.FairyGUI.AutoSizeType.None)
     text.text = content
     setTextStyle(text, size, color)
     text:SetXY(x, y)
@@ -1016,17 +1019,12 @@ local function logFilterResult()
         .. " visible=" .. tostring(visible) .. "/" .. tostring(#state.records))
 end
 
-local function centerButtonLabel(label, text, x, y, w, h, fontSize)
-    -- Avoid relying on FairyGUI's horizontal alignment property in the xLua
-    -- bridge. Size the text object to its measured text width and center the
-    -- object itself inside the button rectangle.
-    local measuredWidth = tonumber(safeGet(label, "textWidth"))
-    if measuredWidth == nil or measuredWidth <= 0 then
-        measuredWidth = #tostring(text or "") * (tonumber(fontSize) or 12) * 0.58
-    end
-    local labelWidth = math.min(w, math.max(1, math.ceil(measuredWidth) + 2))
-    label:SetSize(labelWidth, h)
-    label:SetXY(x + math.floor((w - labelWidth) / 2), y)
+local function centerButtonLabel(label, x, y, w, h)
+    -- With AutoSizeType.None the text field keeps the full button rectangle,
+    -- so FairyGUI can center the glyphs inside that fixed-width box.
+    label:SetXY(x, y)
+    label:SetSize(w, h)
+    safeSet(label, "align", CS.FairyGUI.AlignType.Center)
     label.touchable = false
 end
 
@@ -1049,7 +1047,7 @@ local function addButton(parent, text, x, y, w, h, onClick, active)
     end)
     local label = addText(parent, text, x, y, w, h, 12,
         CS.UnityEngine.Color(0.92, 0.88, 0.78, 1), nil)
-    centerButtonLabel(label, text, x, y, w, h, 12)
+    centerButtonLabel(label, x, y, w, h)
     return graph
 end
 
@@ -1483,7 +1481,7 @@ local function ensureFilterButton()
     local buttonText = "Traits filter  ▾"
     local label = addText(state.root, buttonText, x, y, buttonWidth,
         buttonHeight, 13, CS.UnityEngine.Color(0.94, 0.89, 0.80, 1), nil)
-    centerButtonLabel(label, buttonText, x, y, buttonWidth, buttonHeight, 13)
+    centerButtonLabel(label, x, y, buttonWidth, buttonHeight)
     state.filterButton = background
     state.filterButtonLabel = label
 end
