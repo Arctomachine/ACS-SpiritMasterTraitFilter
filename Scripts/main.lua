@@ -56,7 +56,10 @@ local state = {
     traitViewport = nil,
     traitScrollLabel = nil,
     traitScrollIndex = 0,
-    traitVisibleRows = 1
+    traitVisibleRows = 1,
+    traitScrollTrack = nil,
+    traitScrollThumb = nil,
+    traitScrollTrackHeight = 0
 }
 
 local function logInfo(message)
@@ -685,21 +688,51 @@ local function recalculateAvailability()
         end
     end
 
-    local visibleTraits = { NO_TRAIT }
-    local keys = {}
+    local function sortFeatureIds(ids)
+        table.sort(ids, function(a, b)
+            local left = tostring(optionMap[a].label):lower()
+            local right = tostring(optionMap[b].label):lower()
+            if left == right then return a < b end
+            return left < right
+        end)
+    end
+
+    local availableIds = {}
+    local unavailableFavoriteIds = {}
+    local unavailableIds = {}
     for featureId, _ in pairs(optionMap) do
         if featureId ~= NO_TRAIT.id then
-            keys[#keys + 1] = featureId
+            if available[featureId] then
+                availableIds[#availableIds + 1] = featureId
+            elseif isTraitFavorite(optionMap[featureId]) then
+                -- Keep favorited but currently absent traits in the upper
+                -- (available/favorites) section, after all present traits.
+                unavailableFavoriteIds[#unavailableFavoriteIds + 1] = featureId
+            else
+                unavailableIds[#unavailableIds + 1] = featureId
+            end
         end
     end
-    table.sort(keys, function(a, b)
-        local left = tostring(optionMap[a].label):lower()
-        local right = tostring(optionMap[b].label):lower()
-        if left == right then return a < b end
-        return left < right
-    end)
-    for i = 1, #keys do
-        visibleTraits[#visibleTraits + 1] = optionMap[keys[i]]
+    sortFeatureIds(availableIds)
+    sortFeatureIds(unavailableFavoriteIds)
+    sortFeatureIds(unavailableIds)
+
+    local visibleTraits = { NO_TRAIT }
+    for i = 1, #availableIds do
+        visibleTraits[#visibleTraits + 1] = optionMap[availableIds[i]]
+    end
+    for i = 1, #unavailableFavoriteIds do
+        visibleTraits[#visibleTraits + 1] = optionMap[unavailableFavoriteIds[i]]
+    end
+    if #unavailableIds > 0 then
+        visibleTraits[#visibleTraits + 1] = {
+            id = "__unavailable_separator__",
+            label = "",
+            isSeparator = true
+        }
+    end
+    for i = 1, #unavailableIds do
+        visibleTraits[#visibleTraits + 1] = optionMap[unavailableIds[i]]
     end
 
     local optionsChanged = #visibleTraits ~= #state.visibleTraits
@@ -1045,6 +1078,34 @@ local function makeTraitFavoriteHandler(traitId, traitLabel)
     end
 end
 
+local function updateTraitScrollbar()
+    local track = state.traitScrollTrack
+    local thumb = state.traitScrollThumb
+    if track == nil or thumb == nil then return end
+
+    local total = #(state.visibleTraits or {})
+    local visibleRows = math.max(1, tonumber(state.traitVisibleRows) or 1)
+    local trackHeight = math.max(1, tonumber(state.traitScrollTrackHeight) or 1)
+    local maxFirst = math.max(0, total - visibleRows)
+    if maxFirst == 0 then
+        thumb:SetSize(6, trackHeight)
+        thumb:SetXY(0, 0)
+        thumb.visible = false
+        track.visible = false
+        return
+    end
+
+    local thumbHeight = math.max(22, math.floor(trackHeight * visibleRows / total))
+    thumbHeight = math.min(trackHeight, thumbHeight)
+    local thumbTravel = math.max(0, trackHeight - thumbHeight)
+    local thumbY = maxFirst > 0
+        and math.floor(thumbTravel * (state.traitScrollIndex or 0) / maxFirst) or 0
+    thumb:SetSize(6, thumbHeight)
+    thumb:SetXY(0, thumbY)
+    thumb.visible = true
+    track.visible = true
+end
+
 local function renderTraitRows()
     local viewport = state.traitViewport
     if viewport == nil then
@@ -1054,6 +1115,7 @@ local function renderTraitRows()
     pcall(function()
         viewport:RemoveChildren()
     end)
+    state.rowControls = {}
 
     local traits = state.visibleTraits or {}
     local visibleRows = math.max(1, tonumber(state.traitVisibleRows) or 1)
@@ -1064,56 +1126,79 @@ local function renderTraitRows()
 
     for i = firstIndex, lastIndex do
         local trait = traits[i]
-        local traitId = tostring(trait.id)
-        local traitLabel = tostring(trait.label or traitId)
-        local selected = state.selected[traitId] == true
-        local favorite = isTraitFavorite(trait)
-        local available = state.available[traitId] == true
         local rowY = (i - firstIndex) * 25
-        local checkText = selected and "[x] " or "[ ] "
-        local labelColor
-        if available or traitId == NO_TRAIT.id then
-            labelColor = CS.UnityEngine.Color(0.91, 0.88, 0.81, 1)
+
+        if trait.isSeparator then
+            -- Dashed separator between present traits/favorites and absent traits.
+            for dashX = 4, 240, 8 do
+                local dash = CS.FairyGUI.GGraph()
+                dash:DrawRect(4, 1, 0,
+                    CS.UnityEngine.Color(0.52, 0.47, 0.39, 0.85),
+                    CS.UnityEngine.Color(0.52, 0.47, 0.39, 0.85))
+                dash:SetXY(dashX, rowY + 12)
+                dash.touchable = false
+                viewport:AddChild(dash)
+            end
         else
-            labelColor = CS.UnityEngine.Color(0.43, 0.41, 0.38, 1)
+            local traitId = tostring(trait.id)
+            local traitLabel = tostring(trait.label or traitId)
+            local selected = state.selected[traitId] == true
+            local favorite = isTraitFavorite(trait)
+            local available = state.available[traitId] == true
+            local checkText = selected and "[x] " or "[ ] "
+            local labelColor
+            if available or traitId == NO_TRAIT.id then
+                labelColor = CS.UnityEngine.Color(0.91, 0.88, 0.81, 1)
+            else
+                labelColor = CS.UnityEngine.Color(0.43, 0.41, 0.38, 1)
+            end
+
+            local checkLabel = addText(viewport, checkText .. traitLabel,
+                2, rowY, 216, 23, 12, labelColor, nil)
+
+            local starColor = favorite and CS.UnityEngine.Color(0.98, 0.78, 0.25, 1)
+                or CS.UnityEngine.Color(0.58, 0.55, 0.49, 1)
+            local starLabel = addText(viewport, favorite and "★" or "☆",
+                222, rowY, 24, 23, 15, starColor, nil)
+
+            state.rowControls[traitId] = {
+                checkLabel = checkLabel,
+                starLabel = starLabel,
+                label = traitLabel
+            }
+
+            addClickTarget(viewport, 0, rowY, 218, 23,
+                makeTraitSelectionHandler(traitId))
+            addClickTarget(viewport, 220, rowY, 28, 23,
+                makeTraitFavoriteHandler(traitId, traitLabel))
         end
-
-        local checkLabel = addText(viewport, checkText .. traitLabel,
-            2, rowY, 216, 23, 12, labelColor, nil)
-
-        local starColor = favorite and CS.UnityEngine.Color(0.98, 0.78, 0.25, 1)
-            or CS.UnityEngine.Color(0.58, 0.55, 0.49, 1)
-        local starLabel = addText(viewport, favorite and "★" or "☆",
-            222, rowY, 24, 23, 15, starColor, nil)
-
-        state.rowControls[traitId] = {
-            checkLabel = checkLabel,
-            starLabel = starLabel,
-            label = traitLabel
-        }
-
-        addClickTarget(viewport, 0, rowY, 218, 23,
-            makeTraitSelectionHandler(traitId))
-        addClickTarget(viewport, 220, rowY, 28, 23,
-            makeTraitFavoriteHandler(traitId, traitLabel))
     end
 
     if state.traitScrollLabel ~= nil then
         if #traits == 0 then
-            state.traitScrollLabel.text = "No traits in current recruit pool"
+            state.traitScrollLabel.text = "No traits"
         else
             state.traitScrollLabel.text = "Showing " .. tostring(firstIndex) .. "-"
                 .. tostring(lastIndex) .. " of " .. tostring(#traits) .. " · use wheel or arrows"
         end
     end
+    updateTraitScrollbar()
 end
-
 local function scrollTraitRows(deltaRows)
     local traits = state.visibleTraits or {}
     local visibleRows = math.max(1, tonumber(state.traitVisibleRows) or 1)
     local maxFirst = math.max(0, #traits - visibleRows)
     state.traitScrollIndex = math.max(0, math.min(maxFirst,
         (state.traitScrollIndex or 0) + deltaRows))
+    renderTraitRows()
+end
+
+local function scrollTraitRowsToPercentage(percentage)
+    local traits = state.visibleTraits or {}
+    local visibleRows = math.max(1, tonumber(state.traitVisibleRows) or 1)
+    local maxFirst = math.max(0, #traits - visibleRows)
+    local value = math.max(0, math.min(1, tonumber(percentage) or 0))
+    state.traitScrollIndex = math.floor(maxFirst * value + 0.5)
     renderTraitRows()
 end
 
@@ -1126,6 +1211,9 @@ local function refreshPanel()
     state.traitViewport = nil
     state.traitScrollLabel = nil
     state.rowControls = {}
+    state.traitScrollTrack = nil
+    state.traitScrollThumb = nil
+    state.traitScrollTrackHeight = 0
 
     local panelWidth = 278
     local rootWidth = tonumber(safeGet(state.root, "width")) or 1280
@@ -1193,6 +1281,45 @@ local function refreshPanel()
     panel:AddChild(viewport)
     state.traitViewport = viewport
     state.traitVisibleRows = math.max(1, math.floor(viewportHeight / 25))
+
+    -- Narrow custom scrollbar: its thumb reflects the visible range, and
+    -- clicking above/below it pages the list. Wheel and arrow controls remain.
+    local scrollTrack = CS.FairyGUI.GGraph()
+    scrollTrack:DrawRect(6, viewportHeight, 0,
+        CS.UnityEngine.Color(0.28, 0.25, 0.21, 1),
+        CS.UnityEngine.Color(0.18, 0.16, 0.13, 0.95))
+    scrollTrack:SetXY(266, 84)
+    scrollTrack.touchable = true
+    panel:AddChild(scrollTrack)
+    state.traitScrollTrack = scrollTrack
+    state.traitScrollTrackHeight = viewportHeight
+
+    local scrollThumb = CS.FairyGUI.GGraph()
+    scrollThumb:DrawRect(6, 22, 0,
+        CS.UnityEngine.Color(0.78, 0.65, 0.43, 1),
+        CS.UnityEngine.Color(0.62, 0.48, 0.29, 1))
+    scrollThumb:SetXY(266, 84)
+    scrollThumb.touchable = false
+    panel:AddChild(scrollThumb)
+    state.traitScrollThumb = scrollThumb
+
+    scrollTrack.onClick:Add(function(context)
+        stopUiEventPropagation(context)
+        local traits = state.visibleTraits or {}
+        local visibleRows = math.max(1, tonumber(state.traitVisibleRows) or 1)
+        local maxFirst = math.max(0, #traits - visibleRows)
+        if maxFirst > 0 then
+            local localY = viewportHeight / 2
+            pcall(function()
+                local inputEvent = context.inputEvent
+                local globalPos = inputEvent.position
+                local localPos = panel:GlobalToLocal(globalPos)
+                localY = tonumber(localPos.y) - 84
+            end)
+            local percentage = localY / math.max(1, viewportHeight)
+            scrollTraitRowsToPercentage(percentage)
+        end
+    end)
 
     -- Attach to the viewport's display container so mouse-wheel events bubble
     -- from the trait rows without needing a separately constructed ScrollPane.
