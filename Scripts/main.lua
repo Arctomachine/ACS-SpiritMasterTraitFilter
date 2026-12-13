@@ -60,7 +60,9 @@ local state = {
     traitVisibleRows = 1,
     traitScrollTrack = nil,
     traitScrollThumb = nil,
-    traitScrollTrackHeight = 0
+    traitScrollTrackHeight = 0,
+    traitScrollDragging = false,
+    traitScrollDragOffset = 0
 }
 
 local function logInfo(message)
@@ -955,6 +957,27 @@ local function stopUiEventPropagation(context)
     end
 end
 
+local function getPanelPointerY(context)
+    local panel = state.panel
+    if panel == nil or context == nil then return nil end
+
+    local inputEvent = safeGet(context, "inputEvent")
+    local globalX = tonumber(safeGet(inputEvent, "x"))
+    local globalY = tonumber(safeGet(inputEvent, "y"))
+    if globalX == nil or globalY == nil then
+        local position = safeGet(inputEvent, "position")
+        globalX = tonumber(safeGet(position, "x"))
+        globalY = tonumber(safeGet(position, "y"))
+    end
+    if globalX == nil or globalY == nil then return nil end
+
+    local ok, localPosition = pcall(function()
+        return panel:GlobalToLocal(CS.UnityEngine.Vector2(globalX, globalY))
+    end)
+    if not ok or localPosition == nil then return nil end
+    return tonumber(safeGet(localPosition, "y"))
+end
+
 local function addClickTarget(parent, x, y, w, h, onClick)
     -- GTextField.onClick does not reliably receive pointer input in this
     -- FairyGUI setup. Use a transparent GGraph hit target, like the working
@@ -1012,6 +1035,7 @@ local function addButton(parent, text, x, y, w, h, onClick, active)
     end)
     local label = addText(parent, text, x + 3, y, w - 6, h, 12,
         CS.UnityEngine.Color(0.92, 0.88, 0.78, 1), nil)
+    safeSet(label, "align", CS.FairyGUI.AlignType.Center)
     label.touchable = false
     return graph
 end
@@ -1021,6 +1045,8 @@ local function destroyPanel()
     state.panel = nil
     state.traitViewport = nil
     state.traitScrollLabel = nil
+    state.traitScrollDragging = false
+    state.traitScrollDragOffset = 0
     state.panelOpen = false
 end
 
@@ -1215,6 +1241,8 @@ local function refreshPanel()
     state.traitScrollTrack = nil
     state.traitScrollThumb = nil
     state.traitScrollTrackHeight = 0
+    state.traitScrollDragging = false
+    state.traitScrollDragOffset = 0
 
     local panelWidth = 278
     local rootWidth = tonumber(safeGet(state.root, "width")) or 1280
@@ -1300,9 +1328,51 @@ local function refreshPanel()
         CS.UnityEngine.Color(0.78, 0.65, 0.43, 1),
         CS.UnityEngine.Color(0.62, 0.48, 0.29, 1))
     scrollThumb:SetXY(266, 84)
-    scrollThumb.touchable = false
+    scrollThumb.touchable = true
     panel:AddChild(scrollThumb)
     state.traitScrollThumb = scrollThumb
+
+    local function moveScrollbarThumb(context)
+        local panelY = getPanelPointerY(context)
+        if panelY == nil then return end
+
+        local thumb = state.traitScrollThumb
+        if thumb == nil then return end
+        local trackHeight = math.max(1, tonumber(state.traitScrollTrackHeight) or 1)
+        local thumbHeight = tonumber(safeGet(thumb, "height")) or 22
+        local thumbTravel = math.max(0, trackHeight - thumbHeight)
+        if thumbTravel <= 0 then return end
+
+        local desiredThumbTop = panelY - 84 - (state.traitScrollDragOffset or 0)
+        scrollTraitRowsToPercentage(desiredThumbTop / thumbTravel)
+    end
+
+    scrollThumb.onTouchBegin:Add(function(context)
+        stopUiEventPropagation(context)
+        local panelY = getPanelPointerY(context)
+        local thumbTop = tonumber(safeGet(scrollThumb, "y")) or 84
+        state.traitScrollDragOffset = panelY ~= nil and (panelY - thumbTop) or 0
+        state.traitScrollDragging = true
+        local captured, captureError = pcall(function()
+            context:CaptureTouch()
+        end)
+        if not captured and not state.traitScrollCaptureWarningLogged then
+            state.traitScrollCaptureWarningLogged = true
+            logWarning("Could not capture scrollbar thumb touch: " .. tostring(captureError))
+        end
+    end)
+
+    scrollThumb.onTouchMove:Add(function(context)
+        if not state.traitScrollDragging then return end
+        stopUiEventPropagation(context)
+        moveScrollbarThumb(context)
+    end)
+
+    scrollThumb.onTouchEnd:Add(function(context)
+        stopUiEventPropagation(context)
+        state.traitScrollDragging = false
+        state.traitScrollDragOffset = 0
+    end)
 
     scrollTrack.onClick:Add(function(context)
         stopUiEventPropagation(context)
@@ -1310,15 +1380,11 @@ local function refreshPanel()
         local visibleRows = math.max(1, tonumber(state.traitVisibleRows) or 1)
         local maxFirst = math.max(0, #traits - visibleRows)
         if maxFirst > 0 then
-            local localY = viewportHeight / 2
-            pcall(function()
-                local inputEvent = context.inputEvent
-                local globalPos = inputEvent.position
-                local localPos = panel:GlobalToLocal(globalPos)
-                localY = tonumber(localPos.y) - 84
-            end)
-            local percentage = localY / math.max(1, viewportHeight)
-            scrollTraitRowsToPercentage(percentage)
+            local panelY = getPanelPointerY(context)
+            if panelY ~= nil then
+                local percentage = (panelY - 84) / math.max(1, viewportHeight)
+                scrollTraitRowsToPercentage(percentage)
+            end
         end
     end)
 
