@@ -2,12 +2,12 @@
   "Name": "SpiritMasterTraitFilter",
   "DisplayName": "Spirit Master Hall Trait Filter",
   "GameVersion": 1.177,
-  "Version": 1.05,
-  "Desc": "Filter Spirit Master Hall recruits by traits using ALL/ANY matching. Modular Lua implementation with a draggable, collapsible filter panel.",
+  "Version": 1.06,
+  "Desc": "Filter Spirit Master Hall recruits by traits using ALL/ANY matching. Modular Lua implementation with reliable ACS mod-path module loading.",
   "Author": "OpenAI",
   "Tags": [
     "Function",
     "Usability"
   ],
-  "IncreasedDesc": "Lua-only mod. No compiler, C# project, or ModLoaderLite dependency required."
+  "IncreasedDesc": "Fixed module loading by resolving the installed mod path through ModsMgr. Lua-only; no compiler or ModLoaderLite dependency."
 }
