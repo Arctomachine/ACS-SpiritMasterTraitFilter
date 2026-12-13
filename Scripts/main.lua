@@ -44,6 +44,10 @@ local state = {
     favoritesPath = nil,
     wndType = nil,
     eventWnd = nil,
+    eventShowing = false,
+    privateAccessReady = false,
+    loggedWindowEvents = {},
+    loggedWindowEventCount = 0,
     stepLogged = false,
     windowLogged = false,
     rootLogged = false
@@ -200,25 +204,15 @@ local function isEffectivelyVisible(object)
 end
 
 local function getCurrentWindow()
+    -- ACS reports window lifecycle through _Event.WindowEvent. Keep the actual
+    -- window instance supplied by that event instead of resolving its class by
+    -- a hard-coded CS namespace (which is not exposed on every ACS build).
     local wnd = state.eventWnd
-    if wnd ~= nil and safeGet(wnd, "isShowing") == true then
-        return wnd
-    end
-    if state.wndType == nil then
-        return nil
-    end
-    local ok, instance = pcall(function()
-        return state.wndType.Instance
-    end)
-    if not ok or instance == nil then
-        return nil
-    end
-    -- Some ACS window builds expose isShowing; others expose a valid UIInfo
-    -- before that property is populated. Accept the instance when the latter
-    -- is present so the overlay is not silently suppressed by a missing prop.
-    local showing = safeGet(instance, "isShowing")
-    if showing == true or (showing == nil and safeGet(instance, "UIInfo") ~= nil) then
-        return instance
+    if wnd ~= nil and state.eventShowing then
+        local showing = safeGet(wnd, "isShowing")
+        if showing ~= false then
+            return wnd
+        end
     end
     return nil
 end
@@ -834,6 +828,7 @@ local function leaveHall()
     removeFilterButton()
     state.wnd = nil
     state.eventWnd = nil
+    state.eventShowing = false
     state.root = nil
 end
 
@@ -895,24 +890,30 @@ local function updateHall()
 end
 
 function mod:OnInit()
-    local typeOk, typeError = pcall(function()
-        state.wndType = CS.XiaWorld.UI.InGame.Wnd_ZhaoLanWindow
-        xlua.private_accessible(state.wndType)
+    -- Use the game's standard WindowEvent hook. Other ACS Lua mods use the
+    -- global g_emEvent enum; CS.XiaWorld.g_emEvent is retained as a fallback.
+    local eventMod = GameMain:GetMod("_Event")
+    local eventKind = nil
+    pcall(function()
+        eventKind = g_emEvent.WindowEvent
     end)
-    if typeOk and state.wndType ~= nil then
-        logInfo("Resolved XiaWorld.UI.InGame.Wnd_ZhaoLanWindow.")
-    else
-        logWarning("Could not resolve Wnd_ZhaoLanWindow: " .. tostring(typeError))
+    if eventKind == nil then
+        pcall(function()
+            eventKind = CS.XiaWorld.g_emEvent.WindowEvent
+        end)
     end
 
-    local eventOk, eventError = pcall(function()
-        local eventMod = GameMain:GetMod("_Event")
-        if eventMod ~= nil then
-            eventMod:RegisterEvent(CS.XiaWorld.g_emEvent.WindowEvent, self.OnWindowEvent, self)
+    if eventMod ~= nil and eventKind ~= nil then
+        local eventOk, eventError = pcall(function()
+            eventMod:RegisterEvent(eventKind, self.OnWindowEvent, self)
+        end)
+        if eventOk then
+            logInfo("Registered ACS WindowEvent listener.")
+        else
+            logWarning("WindowEvent registration failed: " .. tostring(eventError))
         end
-    end)
-    if not eventOk then
-        logWarning("WindowEvent registration failed; using the window singleton fallback: " .. tostring(eventError))
+    else
+        logWarning("Could not register WindowEvent: _Event or g_emEvent.WindowEvent is unavailable.")
     end
 
     loadFavorites()
@@ -920,16 +921,71 @@ function mod:OnInit()
 end
 
 function mod:OnWindowEvent(evt, thing, objects)
-    if objects == nil or state.wndType == nil then
+    if objects == nil then
         return
     end
+
+    -- ACS WindowEvent payload: objects[0] is the window and objects[1] is
+    -- 1 when shown, 0 when hidden. ToString() is the pattern used by other
+    -- working ACS mods and does not require the class to be in the CS proxy.
     local window = safeGet(objects, 0)
     if window == nil then
         return
     end
-    local ok, windowType = safeCall(window, "GetType")
-    if ok and windowType == state.wndType then
-        state.eventWnd = window
+
+    local showValue = safeGet(objects, 1)
+    local isShown = (tonumber(showValue) == 1) or (showValue == true)
+    local windowName = ""
+    pcall(function()
+        windowName = tostring(window:ToString())
+    end)
+
+    if windowName:find("Wnd_ZhaoLanWindow", 1, true) ~= nil then
+        if isShown then
+            state.eventWnd = window
+            state.eventShowing = true
+
+            -- Resolve private access from the live instance's CLR type. This
+            -- avoids hard-coding a namespace that the Lua CS bridge may not
+            -- expose in a particular game build.
+            if not state.privateAccessReady then
+                local typeOk, windowType = pcall(function()
+                    return window:GetType()
+                end)
+                if typeOk and windowType ~= nil then
+                    state.wndType = windowType
+                    local privateOk, privateError = pcall(function()
+                        xlua.private_accessible(windowType)
+                    end)
+                    if privateOk then
+                        state.privateAccessReady = true
+                        logInfo("Private access enabled for the live recruitment window type.")
+                    else
+                        logWarning("Could not enable private access on the live window type: " .. tostring(privateError))
+                    end
+                else
+                    logWarning("Could not read the recruitment window runtime type.")
+                end
+            end
+
+            if not state.windowLogged then
+                state.windowLogged = true
+                logInfo("Detected Spirit Master Hall through WindowEvent: " .. windowName)
+            end
+        else
+            state.eventWnd = nil
+            state.eventShowing = false
+            logInfo("Spirit Master Hall hidden.")
+        end
+        return
+    end
+
+    -- Keep a small sample of other names in the log in case this game's
+    -- recruitment window uses a renamed class.
+    if state.loggedWindowEventCount < 12 and state.loggedWindowEvents[windowName] ~= true then
+        state.loggedWindowEvents[windowName] = true
+        state.loggedWindowEventCount = state.loggedWindowEventCount + 1
+        logInfo("WindowEvent observed: " .. windowName .. " shown=" .. tostring(isShown))
     end
 end
 
