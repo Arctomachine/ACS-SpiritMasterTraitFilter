@@ -42,7 +42,10 @@ local state = {
     featureScanLogged = false,
     featureRegistry = {},
     featureRegistryLoaded = false,
-    lastSyncStatus = nil
+    lastSyncStatus = nil,
+    sourceNpcs = nil,
+    lastAppliedNpcs = nil,
+    filteredCount = 0
 }
 
 local function logInfo(message)
@@ -377,59 +380,84 @@ local function getNpcId(npc)
     return id
 end
 
-local function updateRecordFromCard(record, card, npc)
-    local npcId = getNpcId(npc)
-    if record ~= nil and record.npcId ~= npcId and record.hasApplied then
-        -- FairyGUI may recycle a list item for a different NPC. Undo our previous
-        -- visibility/position writes before taking the new card's baseline.
-        safeSet(card, "visible", record.originalLocalVisible)
-        safeSet(card, "y", record.baseY)
+local function copyNpcArray(source)
+    local copy = {}
+    for i = 1, #(source or {}) do
+        copy[i] = source[i]
     end
-
-    local localVisible = safeGet(card, "visible") ~= false
-    local effectiveVisible = isEffectivelyVisible(card)
-    local currentY = tonumber(safeGet(card, "y")) or 0
-
-    if record == nil or record.npcId ~= npcId then
-        local traits, featureNames, featureRead = detectTraits(npc)
-        return {
-            card = card,
-            npc = npc,
-            npcId = npcId,
-            traits = traits,
-            featureNames = featureNames,
-            featureRead = featureRead,
-            baseVisible = effectiveVisible,
-            originalLocalVisible = localVisible,
-            baseY = currentY,
-            lastAppliedVisible = localVisible,
-            lastAppliedEffectiveVisible = effectiveVisible,
-            lastAppliedY = currentY,
-            hasApplied = false,
-            hasAppliedY = false
-        }
-    end
-
-    record.npc = npc
-    local traits, featureNames, featureRead = detectTraits(npc)
-    record.traits = traits
-    record.featureNames = featureNames
-    record.featureRead = featureRead
-
-    -- Preserve the game's own Age/Gender/search visibility changes. A visibility
-    -- value that differs from our last write is treated as an upstream change.
-    if not record.hasApplied or localVisible ~= record.lastAppliedVisible then
-        record.originalLocalVisible = localVisible
-        record.baseVisible = effectiveVisible
-    elseif effectiveVisible ~= record.lastAppliedEffectiveVisible then
-        record.baseVisible = effectiveVisible
-    end
-
-    if not record.hasAppliedY or math.abs(currentY - record.lastAppliedY) > 1 then
-        record.baseY = currentY
-    end
-    return record
+    return copy
 end
+
+local function sameNpcSequence(left, right)
+    if left == nil or right == nil or #left ~= #right then
+        return false
+    end
+    for i = 1, #left do
+        if left[i] ~= right[i] then
+            return false
+        end
+    end
+    return true
+end
+
+local function refreshVirtualRecruitList(wnd, targetNpcs)
+    local npcList = safeGet(wnd, "_shownpclist")
+    local uiList = getRecruitList(wnd)
+    if npcList == nil then
+        return false, "window._shownpclist became unavailable"
+    end
+    if uiList == nil then
+        return false, "FairyGUI recruit list became unavailable"
+    end
+
+    -- _shownpclist is the data source consumed by Wnd_ZhaoLanWindow's virtual
+    -- GList itemRenderer. Replace that data first, then refresh the virtual list.
+    local cleared, clearError = pcall(function()
+        npcList:Clear()
+    end)
+    if not cleared then
+        return false, "_shownpclist:Clear() failed: " .. tostring(clearError)
+    end
+
+    for i = 1, #targetNpcs do
+        local npc = targetNpcs[i]
+        local added, addError = pcall(function()
+            npcList:Add(npc)
+        end)
+        if not added then
+            -- Roll back to the last known complete source snapshot if an Add fails.
+            pcall(function() npcList:Clear() end)
+            local rollback = state.sourceNpcs or {}
+            for j = 1, #rollback do
+                pcall(function() npcList:Add(rollback[j]) end)
+            end
+            pcall(function() uiList.numItems = #rollback end)
+            pcall(function() uiList:RefreshVirtualList() end)
+            return false, "_shownpclist:Add() failed at " .. tostring(i)
+                .. ": " .. tostring(addError)
+        end
+    end
+
+    local countSet, countError = pcall(function()
+        uiList.numItems = #targetNpcs
+    end)
+    if not countSet then
+        return false, "GList.numItems assignment failed: " .. tostring(countError)
+    end
+
+    -- Setting numItems is sufficient for FairyGUI virtual lists; explicitly
+    -- refresh too so same-count filters also re-render their recycled children.
+    pcall(function()
+        uiList:RefreshVirtualList()
+    end)
+
+    state.list = uiList
+    state.lastAppliedNpcs = copyNpcArray(targetNpcs)
+    state.filteredCount = #targetNpcs
+    return true, nil
+end
+
+
 
 local function notifyLayoutChanged(list)
     if list == nil then
@@ -459,7 +487,7 @@ local function logSyncStatus(status)
     end
 end
 
-local function syncCards(wnd)
+local function syncCandidates(wnd)
     local list, listError = getRecruitList(wnd)
     if list == nil then
         logSyncStatus(listError or "FairyGUI recruit list is unavailable")
@@ -474,58 +502,42 @@ local function syncCards(wnd)
 
     local itemCount = tonumber(safeGet(list, "numItems"))
     if itemCount == nil then
-        logSyncStatus("recruit GList.numItems is unavailable (numChildren="
-            .. tostring(safeGet(list, "numChildren")) .. ", NPCs=" .. tostring(#npcs) .. ")")
+        logSyncStatus("recruit GList.numItems is unavailable")
         return false
     end
     if itemCount ~= #npcs then
         logSyncStatus("GList.numItems=" .. tostring(itemCount)
-            .. ", GList.numChildren=" .. tostring(safeGet(list, "numChildren"))
             .. ", _shownpclist.Count/read=" .. tostring(#npcs))
         return false
     end
 
-    if itemCount == 0 then
-        for card, record in pairs(state.statesByCard) do
-            safeSet(card, "visible", record.originalLocalVisible)
-            safeSet(card, "y", record.baseY)
-        end
-        state.records = {}
-        state.statesByCard = {}
-        state.available = {}
-        state.list = list
-        if state.lastSyncStatus ~= nil then
-            logInfo("Recruit-list sync recovered: 0 candidate cards.")
-            state.lastSyncStatus = nil
-        end
-        return true
+    -- This is a FairyGUI virtual list: numItems is the data count, while
+    -- numChildren is only the number of currently materialized viewport cards.
+    -- Keep a separate source snapshot so clearing a filter can restore all NPCs.
+    if state.lastAppliedNpcs == nil or not sameNpcSequence(npcs, state.lastAppliedNpcs) then
+        state.sourceNpcs = copyNpcArray(npcs)
+    elseif state.sourceNpcs == nil then
+        state.sourceNpcs = copyNpcArray(npcs)
     end
 
     local records = {}
-    for i = 0, itemCount - 1 do
-        local ok, card = safeCall(list, "GetChildAt", i)
-        if not ok or card == nil then
-            logSyncStatus("GList:GetChildAt(" .. tostring(i) .. ") failed"
-                .. " (numItems=" .. tostring(itemCount)
-                .. ", numChildren=" .. tostring(safeGet(list, "numChildren")) .. ")")
-            return false
-        end
-        local npc = npcs[i + 1]
-        if npc == nil then
-            logSyncStatus("NPC entry " .. tostring(i + 1) .. " is nil")
-            return false
-        end
-
-        local previous = state.statesByCard[card]
-        local record = updateRecordFromCard(previous, card, npc)
-        records[#records + 1] = record
-        state.statesByCard[card] = record
+    for i = 1, #(state.sourceNpcs or {}) do
+        local npc = state.sourceNpcs[i]
+        local traits, featureNames, featureRead = detectTraits(npc)
+        records[#records + 1] = {
+            npc = npc,
+            npcId = getNpcId(npc),
+            traits = traits,
+            featureNames = featureNames,
+            featureRead = featureRead,
+            baseVisible = true
+        }
     end
 
     state.list = list
     state.records = records
     if state.lastSyncStatus ~= nil then
-        logInfo("Recruit-list sync recovered: " .. tostring(#records) .. " candidate cards.")
+        logInfo("Recruit-list sync recovered: " .. tostring(#records) .. " source recruits.")
         state.lastSyncStatus = nil
     end
     return true
@@ -536,10 +548,8 @@ local function recalculateAvailability()
     local available = {}
     for i = 1, #state.records do
         local record = state.records[i]
-        if record.baseVisible then
-            for featureId, _ in pairs(record.traits) do
-                available[featureId] = true
-            end
+        for featureId, _ in pairs(record.traits) do
+            available[featureId] = true
         end
     end
 
@@ -649,75 +659,40 @@ local function matches(traits, featureRead)
 end
 
 local function applyFilter()
-    if state.list == nil then
+    if state.wnd == nil or state.list == nil or state.sourceNpcs == nil then
         return
     end
 
-    local visibleRecords = {}
+    local filteredNpcs = {}
     for i = 1, #state.records do
         local record = state.records[i]
-        local show = record.baseVisible and matches(record.traits, record.featureRead)
-        safeSet(record.card, "visible", show)
-        record.lastAppliedVisible = show
-        record.lastAppliedEffectiveVisible = isEffectivelyVisible(record.card)
-        record.hasApplied = true
-        if show then
-            visibleRecords[#visibleRecords + 1] = record
+        if matches(record.traits, record.featureRead) then
+            filteredNpcs[#filteredNpcs + 1] = record.npc
         end
     end
 
-    local layout = safeGet(state.list, "layout")
-    local layoutName = tostring(layout)
-    local automaticLayout = layout ~= nil and layoutName ~= "None" and layoutName ~= "0"
-
-    if not automaticLayout then
-        if not hasSelection() then
-            for i = 1, #state.records do
-                local record = state.records[i]
-                safeSet(record.card, "y", record.baseY)
-                record.lastAppliedY = record.baseY
-                record.hasAppliedY = true
-            end
-        else
-            table.sort(visibleRecords, function(a, b)
-                return a.baseY < b.baseY
-            end)
-            local nextY = 0
-            if #visibleRecords > 0 then
-                nextY = visibleRecords[1].baseY
-            end
-            for i = 1, #visibleRecords do
-                local record = visibleRecords[i]
-                safeSet(record.card, "y", nextY)
-                record.lastAppliedY = nextY
-                record.hasAppliedY = true
-                local height = tonumber(safeGet(record.card, "height")) or 0
-                nextY = nextY + math.max(height, 1) + 8
-            end
-            for i = 1, #state.records do
-                local record = state.records[i]
-                if not record.lastAppliedVisible then
-                    safeSet(record.card, "y", record.baseY)
-                    record.lastAppliedY = record.baseY
-                    record.hasAppliedY = true
-                end
-            end
-        end
+    local ok, err = refreshVirtualRecruitList(state.wnd, filteredNpcs)
+    if not ok then
+        logSyncStatus(err or "could not refresh virtual recruit list")
+        return
     end
-
-    notifyLayoutChanged(state.list)
+    state.lastAppliedNpcs = copyNpcArray(filteredNpcs)
 end
 
 local function restoreCards()
-    for card, record in pairs(state.statesByCard) do
-        safeSet(card, "visible", record.originalLocalVisible)
-        safeSet(card, "y", record.baseY)
+    -- Restore the untouched candidate snapshot before the hall closes.
+    if state.wnd ~= nil and state.sourceNpcs ~= nil then
+        pcall(function()
+            refreshVirtualRecruitList(state.wnd, state.sourceNpcs)
+        end)
     end
-    notifyLayoutChanged(state.list)
     state.records = {}
     state.statesByCard = {}
     state.list = nil
     state.available = {}
+    state.sourceNpcs = nil
+    state.lastAppliedNpcs = nil
+    state.filteredCount = 0
 end
 
 local function favoriteFilePath()
@@ -820,10 +795,7 @@ local function logFirstControlClick(kind, traitId)
 end
 
 local function logFilterResult()
-    local visible = 0
-    for i = 1, #state.records do
-        if state.records[i].lastAppliedVisible then visible = visible + 1 end
-    end
+    local visible = state.filteredCount or 0
     local selected = {}
     for traitId, enabled in pairs(state.selected) do
         if enabled then selected[#selected + 1] = traitId end
@@ -1077,6 +1049,9 @@ local function updateHall()
         state.statesByCard = {}
         state.list = nil
         state.available = {}
+        state.sourceNpcs = nil
+        state.lastAppliedNpcs = nil
+        state.filteredCount = 0
         state.visibleTraits = { NO_TRAIT }
         state.featureScanLogged = false
         state.lastSyncStatus = nil
@@ -1109,7 +1084,7 @@ local function updateHall()
     end
     state.nextScan = now + 0.40
 
-    if syncCards(wnd) then
+    if syncCandidates(wnd) then
         local availabilityChanged = recalculateAvailability()
         applyFilter()
         if state.panelOpen and availabilityChanged then
