@@ -186,41 +186,77 @@ local function loadFeatureRegistry()
 end
 
 local function detectTraits(npc)
-    local propertyMgr = safeGet(npc, "PropertyMgr")
-    local featureList = safeGet(propertyMgr, "FeatureList")
+    -- ACS Lua mods commonly read npc.FeatureList directly; other scripts use
+    -- npc.PropertyMgr.FeatureList. Try both because xLua exposure varies.
+    local featureList = safeGet(npc, "FeatureList")
     if featureList == nil then
+        local propertyMgr = safeGet(npc, "PropertyMgr")
+        featureList = safeGet(propertyMgr, "FeatureList")
+    end
+    if featureList == nil then
+        return {}, {}, false
+    end
+
+    local rawFeatures = {}
+    local count = tonumber(safeGet(featureList, "Count"))
+    local indexReadOk = count ~= nil
+    if count ~= nil then
+        for i = 0, count - 1 do
+            local ok, feature = pcall(function()
+                return featureList[i]
+            end)
+            if ok and feature ~= nil then
+                rawFeatures[#rawFeatures + 1] = feature
+            else
+                indexReadOk = false
+                break
+            end
+        end
+    end
+
+    -- Fallback to the .NET enumerator when the indexer isn't exposed.
+    if not indexReadOk then
+        rawFeatures = {}
+        local enumOk = pcall(function()
+            local enumerator = featureList:GetEnumerator()
+            while enumerator:MoveNext() do
+                rawFeatures[#rawFeatures + 1] = enumerator.Current
+            end
+        end)
+        if not enumOk or (#rawFeatures == 0 and (count or 0) > 0) then
+            rawFeatures = {}
+            pcall(function()
+                for _, feature in pairs(featureList) do
+                    rawFeatures[#rawFeatures + 1] = feature
+                end
+            end)
+        end
+    end
+
+    if (count or 0) > 0 and #rawFeatures == 0 then
         return {}, {}, false
     end
 
     local found = {}
     local featureNames = {}
-    local count = tonumber(safeGet(featureList, "Count")) or 0
     local hasNormalFeature = false
+    for i = 1, #rawFeatures do
+        local rawName = safeGet(rawFeatures[i], "Name")
+        if rawName ~= nil then
+            local featureId = tostring(rawName)
+            featureNames[#featureNames + 1] = featureId
+            local option = state.featureRegistry[featureId]
 
-    -- The candidate's FeatureList is authoritative. Each entry's Name is
-    -- the internal feature ID; use FeatureMgr definitions for display names.
-    for i = 0, count - 1 do
-        local ok, feature = pcall(function()
-            return featureList[i]
-        end)
-        if ok and feature ~= nil then
-            local rawName = safeGet(feature, "Name")
-            if rawName ~= nil then
-                local featureId = tostring(rawName)
-                featureNames[#featureNames + 1] = featureId
-                local option = state.featureRegistry[featureId]
+            -- If the registry is not available yet, retain the discovered
+            -- ID as a temporary fallback label rather than guessing.
+            if option == nil and not state.featureRegistryLoaded then
+                option = { id = featureId, label = featureId }
+                state.featureRegistry[featureId] = option
+            end
 
-                -- If the registry is not available yet, retain the discovered
-                -- ID as a temporary fallback label rather than guessing.
-                if option == nil and not state.featureRegistryLoaded then
-                    option = { id = featureId, label = featureId }
-                    state.featureRegistry[featureId] = option
-                end
-
-                if option ~= nil then
-                    found[featureId] = true
-                    hasNormalFeature = true
-                end
+            if option ~= nil then
+                found[featureId] = true
+                hasNormalFeature = true
             end
         end
     end
