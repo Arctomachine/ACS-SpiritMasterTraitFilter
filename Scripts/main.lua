@@ -394,7 +394,11 @@ local function sameNpcSequence(left, right)
     end
     for i = 1, #left do
         if left[i] ~= right[i] then
-            return false
+            local leftId = getNpcId(left[i])
+            local rightId = getNpcId(right[i])
+            if leftId == nil or rightId == nil or tostring(leftId) ~= tostring(rightId) then
+                return false
+            end
         end
     end
     return true
@@ -515,7 +519,11 @@ local function syncCandidates(wnd)
     -- numChildren is only the number of currently materialized viewport cards.
     -- Keep a separate source snapshot so clearing a filter can restore all NPCs.
     if state.lastAppliedNpcs == nil or not sameNpcSequence(npcs, state.lastAppliedNpcs) then
+        -- The game (or another UI filter/sort) replaced the candidate source.
+        -- Force applyFilter() to write the newly filtered result even when that
+        -- result happens to match the previous filtered sequence.
         state.sourceNpcs = copyNpcArray(npcs)
+        state.lastAppliedNpcs = nil
     elseif state.sourceNpcs == nil then
         state.sourceNpcs = copyNpcArray(npcs)
     end
@@ -529,8 +537,7 @@ local function syncCandidates(wnd)
             npcId = getNpcId(npc),
             traits = traits,
             featureNames = featureNames,
-            featureRead = featureRead,
-            baseVisible = true
+            featureRead = featureRead
         }
     end
 
