@@ -1,0 +1,968 @@
+-- Spirit Master Hall Trait Filter (Lua-only)
+-- Uses the game's existing Wnd_ZhaoLanWindow and FairyGUI recruit list.
+-- No C# assembly or build step is required.
+
+local MOD_NAME = "SpiritMasterTraitFilter"
+local mod = GameMain:GetMod(MOD_NAME)
+if mod == nil then
+    mod = GameMain:NewMod(MOD_NAME)
+end
+
+local TRAITS = {
+    { id = "no_trait", label = "No trait", aliases = { "no trait", "none" } },
+    { id = "withdrawn", label = "Withdrawn", aliases = { "withdrawn" } },
+    { id = "pessimist", label = "Pessimist", aliases = { "pessimist" } },
+    { id = "light_sleeper", label = "Light sleeper", aliases = { "light sleeper", "light-sleeper", "light" } },
+    { id = "troubled", label = "Troubled", aliases = { "troubled" } },
+    { id = "dragon_blood", label = "Dragon blood", aliases = { "dragon blood", "dragon-blood" } },
+    { id = "demon_blood", label = "Demon blood", aliases = { "demon blood", "demon-blood" } },
+    { id = "warrior", label = "Warrior", aliases = { "warrior" } },
+    { id = "dark_dweller", label = "Dark dweller", aliases = { "dark dweller", "dark-dweller" } }
+}
+
+local TRAIT_BY_ID = {}
+for i = 1, #TRAITS do
+    TRAIT_BY_ID[TRAITS[i].id] = TRAITS[i]
+end
+
+local state = {
+    wnd = nil,
+    list = nil,
+    records = {},
+    statesByCard = {},
+    available = {},
+    selected = {},
+    favorites = {},
+    mode = "AND",
+    panelOpen = false,
+    root = nil,
+    filterButton = nil,
+    filterButtonLabel = nil,
+    panel = nil,
+    nextScan = 0,
+    lastError = nil,
+    favoritesPath = nil,
+    wndType = nil,
+    eventWnd = nil,
+    stepLogged = false,
+    windowLogged = false,
+    rootLogged = false
+}
+
+local function logInfo(message)
+    pcall(function()
+        CS.UnityEngine.Debug.Log("[SpiritMasterTraitFilter] " .. tostring(message))
+    end)
+end
+
+local function logWarning(message)
+    pcall(function()
+        CS.UnityEngine.Debug.LogWarning("[SpiritMasterTraitFilter] " .. tostring(message))
+    end)
+end
+
+local function safeGet(object, member)
+    if object == nil then
+        return nil
+    end
+    local ok, value = pcall(function()
+        return object[member]
+    end)
+    if ok then
+        return value
+    end
+    return nil
+end
+
+local function safeSet(object, member, value)
+    if object == nil then
+        return false
+    end
+    local ok = pcall(function()
+        object[member] = value
+    end)
+    return ok
+end
+
+local function safeCall(object, method, argument)
+    if object == nil then
+        return false, nil
+    end
+    local ok, result = pcall(function()
+        return object[method](object, argument)
+    end)
+    return ok, result
+end
+
+local function normalize(value)
+    if value == nil then
+        return ""
+    end
+    local s = tostring(value):lower()
+    s = s:gsub("[^%w]+", " ")
+    s = s:gsub("%s+", " ")
+    s = s:gsub("^%s+", "")
+    s = s:gsub("%s+$", "")
+    return s
+end
+
+local function containsAlias(text, alias)
+    local normalizedText = normalize(text)
+    local normalizedAlias = normalize(alias)
+    if normalizedText == "" or normalizedAlias == "" then
+        return false
+    end
+    if normalizedText == normalizedAlias then
+        return true
+    end
+    local paddedText = " " .. normalizedText .. " "
+    local paddedAlias = " " .. normalizedAlias .. " "
+    return paddedText:find(paddedAlias, 1, true) ~= nil
+end
+
+local function addTextValue(values, value)
+    if value == nil then
+        return
+    end
+    local text = tostring(value)
+    text = text:gsub("^%s+", "")
+    text = text:gsub("%s+$", "")
+    if text ~= "" then
+        values[#values + 1] = text
+    end
+end
+
+local function collectCardTexts(node, values, depth, budget)
+    if node == nil or depth > 18 or budget.count >= 1400 then
+        return
+    end
+    budget.count = budget.count + 1
+
+    addTextValue(values, safeGet(node, "text"))
+    addTextValue(values, safeGet(node, "title"))
+
+    local count = tonumber(safeGet(node, "numChildren")) or 0
+    if count > 250 then
+        count = 250
+    end
+    for i = 0, count - 1 do
+        local ok, child = safeCall(node, "GetChildAt", i)
+        if ok and child ~= nil then
+            collectCardTexts(child, values, depth + 1, budget)
+        end
+    end
+end
+
+local function detectTraits(card)
+    local values = {}
+    collectCardTexts(card, values, 0, { count = 0 })
+
+    local found = {}
+    for i = 2, #TRAITS do
+        local trait = TRAITS[i]
+        for j = 1, #trait.aliases do
+            local matched = false
+            for k = 1, #values do
+                if containsAlias(values[k], trait.aliases[j]) then
+                    matched = true
+                    break
+                end
+            end
+            if matched then
+                found[trait.id] = true
+                break
+            end
+        end
+    end
+
+    local any = false
+    for key, _ in pairs(found) do
+        any = true
+        break
+    end
+    if not any then
+        found.no_trait = true
+    end
+    return found, values
+end
+
+local function isEffectivelyVisible(object)
+    local current = object
+    local depth = 0
+    while current ~= nil and depth < 40 do
+        if safeGet(current, "visible") == false then
+            return false
+        end
+        current = safeGet(current, "parent")
+        depth = depth + 1
+    end
+    return true
+end
+
+local function getCurrentWindow()
+    local wnd = state.eventWnd
+    if wnd ~= nil and safeGet(wnd, "isShowing") == true then
+        return wnd
+    end
+    if state.wndType == nil then
+        return nil
+    end
+    local ok, instance = pcall(function()
+        return state.wndType.Instance
+    end)
+    if not ok or instance == nil then
+        return nil
+    end
+    -- Some ACS window builds expose isShowing; others expose a valid UIInfo
+    -- before that property is populated. Accept the instance when the latter
+    -- is present so the overlay is not silently suppressed by a missing prop.
+    local showing = safeGet(instance, "isShowing")
+    if showing == true or (showing == nil and safeGet(instance, "UIInfo") ~= nil) then
+        return instance
+    end
+    return nil
+end
+
+local function getRecruitList(wnd)
+    local ui = safeGet(wnd, "UIInfo")
+    if ui == nil then
+        return nil
+    end
+    local outer = safeGet(ui, "m_n355")
+    if outer == nil then
+        return nil
+    end
+    local list = safeGet(outer, "m_n355")
+    if list == nil then
+        return nil
+    end
+    return list
+end
+
+local function getNpcArray(wnd)
+    local list = safeGet(wnd, "_shownpclist")
+    if list == nil then
+        return nil
+    end
+    local result = {}
+    local count = tonumber(safeGet(list, "Count"))
+    if count ~= nil then
+        local indexed = true
+        for i = 0, count - 1 do
+            local ok, npc = pcall(function()
+                return list[i]
+            end)
+            if not ok or npc == nil then
+                indexed = false
+                break
+            end
+            result[#result + 1] = npc
+        end
+        if indexed and #result == count then
+            return result
+        end
+    end
+
+    -- Some xLua builds do not expose generic List<T> indexers. Fall back to the
+    -- collection enumerator; ACS Lua mods use pairs() for the same list types.
+    result = {}
+    local ok = pcall(function()
+        for _, npc in pairs(list) do
+            result[#result + 1] = npc
+        end
+    end)
+    if not ok then
+        return nil
+    end
+    return result
+end
+
+local function getNpcId(npc)
+    local id = safeGet(npc, "ID")
+    if id == nil then
+        id = safeGet(npc, "Id")
+    end
+    return id
+end
+
+local function updateRecordFromCard(record, card, npc)
+    local npcId = getNpcId(npc)
+    if record ~= nil and record.npcId ~= npcId and record.hasApplied then
+        -- FairyGUI may recycle a list item for a different NPC. Undo our previous
+        -- visibility/position writes before taking the new card's baseline.
+        safeSet(card, "visible", record.originalLocalVisible)
+        safeSet(card, "y", record.baseY)
+    end
+
+    local localVisible = safeGet(card, "visible") ~= false
+    local effectiveVisible = isEffectivelyVisible(card)
+    local currentY = tonumber(safeGet(card, "y")) or 0
+
+    if record == nil or record.npcId ~= npcId then
+        local traits, texts = detectTraits(card)
+        return {
+            card = card,
+            npc = npc,
+            npcId = npcId,
+            traits = traits,
+            texts = texts,
+            baseVisible = effectiveVisible,
+            originalLocalVisible = localVisible,
+            baseY = currentY,
+            lastAppliedVisible = localVisible,
+            lastAppliedEffectiveVisible = effectiveVisible,
+            lastAppliedY = currentY,
+            hasApplied = false,
+            hasAppliedY = false
+        }
+    end
+
+    record.npc = npc
+    record.texts = record.texts or {}
+
+    -- Preserve the game's own Age/Gender/search visibility changes. A visibility
+    -- value that differs from our last write is treated as an upstream change.
+    if not record.hasApplied or localVisible ~= record.lastAppliedVisible then
+        record.originalLocalVisible = localVisible
+        record.baseVisible = effectiveVisible
+    elseif effectiveVisible ~= record.lastAppliedEffectiveVisible then
+        record.baseVisible = effectiveVisible
+    end
+
+    if not record.hasAppliedY or math.abs(currentY - record.lastAppliedY) > 1 then
+        record.baseY = currentY
+    end
+    return record
+end
+
+local function notifyLayoutChanged(list)
+    if list == nil then
+        return
+    end
+    pcall(function()
+        list:SetBoundsChangedFlag()
+    end)
+    pcall(function()
+        list:EnsureBoundsCorrect()
+    end)
+    local parent = safeGet(list, "parent")
+    if parent ~= nil then
+        pcall(function()
+            parent:SetBoundsChangedFlag()
+        end)
+        pcall(function()
+            parent:EnsureBoundsCorrect()
+        end)
+    end
+end
+
+local function syncCards(wnd)
+    local list = getRecruitList(wnd)
+    local npcs = getNpcArray(wnd)
+    if list == nil or npcs == nil then
+        return false
+    end
+
+    local itemCount = tonumber(safeGet(list, "numItems")) or 0
+    if itemCount ~= #npcs then
+        return false
+    end
+    if itemCount == 0 then
+        for card, record in pairs(state.statesByCard) do
+            safeSet(card, "visible", record.originalLocalVisible)
+            safeSet(card, "y", record.baseY)
+        end
+        state.records = {}
+        state.statesByCard = {}
+        state.available = {}
+        state.list = list
+        return true
+    end
+
+    local records = {}
+    for i = 0, itemCount - 1 do
+        local ok, card = safeCall(list, "GetChildAt", i)
+        if not ok or card == nil then
+            return false
+        end
+        local npc = npcs[i + 1]
+        if npc == nil then
+            return false
+        end
+
+        local previous = state.statesByCard[card]
+        local record = updateRecordFromCard(previous, card, npc)
+        records[#records + 1] = record
+        state.statesByCard[card] = record
+    end
+
+    state.list = list
+    state.records = records
+    return true
+end
+
+local function recalculateAvailability()
+    local previous = state.available
+    local available = {}
+    for i = 1, #state.records do
+        local record = state.records[i]
+        if record.baseVisible then
+            for traitId, _ in pairs(record.traits) do
+                available[traitId] = true
+            end
+        end
+    end
+    local changed = false
+    for traitId, _ in pairs(previous) do
+        if not available[traitId] then
+            changed = true
+            break
+        end
+    end
+    if not changed then
+        for traitId, _ in pairs(available) do
+            if not previous[traitId] then
+                changed = true
+                break
+            end
+        end
+    end
+    state.available = available
+
+    local remove = {}
+    for traitId, _ in pairs(state.selected) do
+        if not available[traitId] and not state.favorites[traitId] then
+            remove[#remove + 1] = traitId
+        end
+    end
+    for i = 1, #remove do
+        state.selected[remove[i]] = nil
+    end
+    return changed
+end
+
+local function hasSelection()
+    for _, selected in pairs(state.selected) do
+        if selected then
+            return true
+        end
+    end
+    return false
+end
+
+local function matches(traits)
+    if not hasSelection() then
+        return true
+    end
+    if state.mode == "OR" then
+        for traitId, selected in pairs(state.selected) do
+            if selected and traits[traitId] then
+                return true
+            end
+        end
+        return false
+    end
+    for traitId, selected in pairs(state.selected) do
+        if selected and not traits[traitId] then
+            return false
+        end
+    end
+    return true
+end
+
+local function applyFilter()
+    if state.list == nil then
+        return
+    end
+
+    local visibleRecords = {}
+    for i = 1, #state.records do
+        local record = state.records[i]
+        local show = record.baseVisible and matches(record.traits)
+        safeSet(record.card, "visible", show)
+        record.lastAppliedVisible = show
+        record.lastAppliedEffectiveVisible = isEffectivelyVisible(record.card)
+        record.hasApplied = true
+        if show then
+            visibleRecords[#visibleRecords + 1] = record
+        end
+    end
+
+    local layout = safeGet(state.list, "layout")
+    local layoutName = tostring(layout)
+    local automaticLayout = layout ~= nil and layoutName ~= "None" and layoutName ~= "0"
+
+    if not automaticLayout then
+        if not hasSelection() then
+            for i = 1, #state.records do
+                local record = state.records[i]
+                safeSet(record.card, "y", record.baseY)
+                record.lastAppliedY = record.baseY
+                record.hasAppliedY = true
+            end
+        else
+            table.sort(visibleRecords, function(a, b)
+                return a.baseY < b.baseY
+            end)
+            local nextY = 0
+            if #visibleRecords > 0 then
+                nextY = visibleRecords[1].baseY
+            end
+            for i = 1, #visibleRecords do
+                local record = visibleRecords[i]
+                safeSet(record.card, "y", nextY)
+                record.lastAppliedY = nextY
+                record.hasAppliedY = true
+                local height = tonumber(safeGet(record.card, "height")) or 0
+                nextY = nextY + math.max(height, 1) + 8
+            end
+            for i = 1, #state.records do
+                local record = state.records[i]
+                if not record.lastAppliedVisible then
+                    safeSet(record.card, "y", record.baseY)
+                    record.lastAppliedY = record.baseY
+                    record.hasAppliedY = true
+                end
+            end
+        end
+    end
+
+    notifyLayoutChanged(state.list)
+end
+
+local function restoreCards()
+    for card, record in pairs(state.statesByCard) do
+        safeSet(card, "visible", record.originalLocalVisible)
+        safeSet(card, "y", record.baseY)
+    end
+    notifyLayoutChanged(state.list)
+    state.records = {}
+    state.statesByCard = {}
+    state.list = nil
+    state.available = {}
+end
+
+local function favoriteFilePath()
+    if state.favoritesPath ~= nil then
+        return state.favoritesPath
+    end
+    local rootPath = CS.UnityEngine.Application.persistentDataPath
+    state.favoritesPath = CS.System.IO.Path.Combine(rootPath, "SpiritMasterTraitFilter.favorites")
+    return state.favoritesPath
+end
+
+local function saveFavorites()
+    local ids = {}
+    for traitId, isFavorite in pairs(state.favorites) do
+        if isFavorite then
+            ids[#ids + 1] = traitId
+        end
+    end
+    table.sort(ids)
+    pcall(function()
+        CS.System.IO.File.WriteAllText(favoriteFilePath(), table.concat(ids, "\n"))
+    end)
+end
+
+local function loadFavorites()
+    local loaded = false
+    pcall(function()
+        local path = favoriteFilePath()
+        if CS.System.IO.File.Exists(path) then
+            local contents = CS.System.IO.File.ReadAllText(path)
+            for id in string.gmatch(tostring(contents), "[^\r\n]+") do
+                if TRAIT_BY_ID[id] ~= nil then
+                    state.favorites[id] = true
+                end
+            end
+            loaded = true
+        end
+    end)
+
+    if not loaded then
+        state.favorites.dragon_blood = true
+        state.favorites.demon_blood = true
+        saveFavorites()
+    end
+end
+
+local function removeFromRoot(object)
+    if state.root ~= nil and object ~= nil then
+        pcall(function()
+            state.root:RemoveChild(object)
+        end)
+    end
+end
+
+local function setTextStyle(text, size, color)
+    safeSet(text, "fontsize", size)
+    safeSet(text, "color", color)
+    safeSet(text, "UBBEnabled", true)
+    safeSet(text, "verticalAlign", CS.FairyGUI.VertAlignType.Middle)
+end
+
+local function addText(parent, content, x, y, w, h, size, color, onClick)
+    local text = CS.FairyGUI.GTextField()
+    text.text = content
+    setTextStyle(text, size, color)
+    text:SetXY(x, y)
+    text:SetSize(w, h)
+    text.touchable = onClick ~= nil
+    parent:AddChild(text)
+    if onClick ~= nil then
+        text.onClick:Add(function(context)
+            onClick()
+        end)
+    end
+    return text
+end
+
+local function addButton(parent, text, x, y, w, h, onClick, active)
+    local line = CS.UnityEngine.Color(0.65, 0.53, 0.36, 1)
+    local fill
+    if active then
+        fill = CS.UnityEngine.Color(0.30, 0.23, 0.15, 0.98)
+    else
+        fill = CS.UnityEngine.Color(0.12, 0.10, 0.085, 0.98)
+    end
+    local graph = CS.FairyGUI.GGraph()
+    graph:DrawRect(w, h, 1, line, fill)
+    graph:SetXY(x, y)
+    graph.touchable = true
+    parent:AddChild(graph)
+    graph.onClick:Add(function(context)
+        onClick()
+    end)
+    local label = addText(parent, text, x + 3, y, w - 6, h, 12,
+        CS.UnityEngine.Color(0.92, 0.88, 0.78, 1), nil)
+    label.touchable = false
+    return graph
+end
+
+local function destroyPanel()
+    removeFromRoot(state.panel)
+    state.panel = nil
+    state.panelOpen = false
+end
+
+local function refreshPanel()
+    if not state.panelOpen or state.root == nil then
+        return
+    end
+    removeFromRoot(state.panel)
+    state.panel = nil
+
+    local panelWidth = 278
+    local panelHeight = 352
+    local rootWidth = tonumber(safeGet(state.root, "width")) or 1280
+    local rootHeight = tonumber(safeGet(state.root, "height")) or 720
+    local x = math.max(12, rootWidth - panelWidth - 22)
+    local y = math.max(70, math.min(rootHeight - panelHeight - 14, 142))
+
+    local panel = CS.FairyGUI.GComponent()
+    panel.name = "SpiritMasterTraitFilter.Panel"
+    panel:SetSize(panelWidth, panelHeight)
+    panel:SetXY(x, y)
+    panel.opaque = true
+    state.root:AddChild(panel)
+    state.panel = panel
+
+    local background = CS.FairyGUI.GGraph()
+    background:DrawRect(panelWidth, panelHeight, 1,
+        CS.UnityEngine.Color(0.62, 0.49, 0.30, 1),
+        CS.UnityEngine.Color(0.075, 0.065, 0.055, 0.97))
+    panel:AddChild(background)
+
+    addText(panel, "Spirit Master Hall — Trait filter", 12, 8, 252, 24, 14,
+        CS.UnityEngine.Color(0.96, 0.87, 0.66, 1), nil)
+    addText(panel, "Match selected traits:", 13, 35, 122, 22, 12,
+        CS.UnityEngine.Color(0.82, 0.79, 0.72, 1), nil)
+
+    addButton(panel, "AND", 146, 34, 52, 23, function()
+        state.mode = "AND"
+        applyFilter()
+        refreshPanel()
+    end, state.mode == "AND")
+    addButton(panel, "OR", 204, 34, 52, 23, function()
+        state.mode = "OR"
+        applyFilter()
+        refreshPanel()
+    end, state.mode == "OR")
+
+    addText(panel, "Select traits; use the star to keep rare traits selectable.",
+        13, 61, 252, 18, 10, CS.UnityEngine.Color(0.66, 0.63, 0.57, 1), nil)
+
+    for i = 1, #TRAITS do
+        local trait = TRAITS[i]
+        local traitId = trait.id
+        local selected = state.selected[traitId] == true
+        local favorite = state.favorites[traitId] == true
+        local available = state.available[traitId] == true
+        local canSelect = available or favorite
+        local rowY = 84 + (i - 1) * 25
+        local checkText = selected and "[x] " or "[ ] "
+        local labelColor
+        if available then
+            labelColor = CS.UnityEngine.Color(0.91, 0.88, 0.81, 1)
+        else
+            labelColor = CS.UnityEngine.Color(0.43, 0.41, 0.38, 1)
+        end
+
+        addText(panel, checkText .. trait.label, 14, rowY, 218, 23, 12, labelColor,
+            canSelect and function()
+                if state.selected[traitId] then
+                    state.selected[traitId] = nil
+                else
+                    state.selected[traitId] = true
+                end
+                applyFilter()
+                refreshPanel()
+            end or nil)
+
+        local starColor = favorite and CS.UnityEngine.Color(0.98, 0.78, 0.25, 1)
+            or CS.UnityEngine.Color(0.58, 0.55, 0.49, 1)
+        addText(panel, favorite and "★" or "☆", 237, rowY, 26, 23, 15, starColor,
+            function()
+                if state.favorites[traitId] then
+                    state.favorites[traitId] = nil
+                    if not state.available[traitId] then
+                        state.selected[traitId] = nil
+                    end
+                else
+                    state.favorites[traitId] = true
+                end
+                saveFavorites()
+                applyFilter()
+                refreshPanel()
+            end)
+    end
+
+    local availableCount = 0
+    for i = 1, #TRAITS do
+        if state.available[TRAITS[i].id] then
+            availableCount = availableCount + 1
+        end
+    end
+    addText(panel, "Available: " .. tostring(availableCount) .. "/" .. tostring(#TRAITS),
+        14, 315, 115, 25, 10, CS.UnityEngine.Color(0.68, 0.65, 0.59, 1), nil)
+    addButton(panel, "Clear", 145, 315, 55, 25, function()
+        state.selected = {}
+        applyFilter()
+        refreshPanel()
+    end, false)
+    addButton(panel, "Close", 207, 315, 58, 25, function()
+        destroyPanel()
+        if state.filterButtonLabel ~= nil then
+            state.filterButtonLabel.text = "Traits filter  ▾"
+        end
+    end, false)
+end
+
+local function ensureFilterButton()
+    if state.root == nil or state.filterButton ~= nil then
+        return
+    end
+    local rootWidth = tonumber(safeGet(state.root, "width")) or 1280
+    local rootHeight = tonumber(safeGet(state.root, "height")) or 720
+    local buttonWidth = 154
+    local buttonHeight = 30
+    local x = math.max(12, rootWidth - buttonWidth - 24)
+    local y = math.max(42, rootHeight * 0.085)
+
+    local background = CS.FairyGUI.GGraph()
+    background.name = "SpiritMasterTraitFilter.Button"
+    background:DrawRect(buttonWidth, buttonHeight, 1,
+        CS.UnityEngine.Color(0.67, 0.53, 0.34, 1),
+        CS.UnityEngine.Color(0.12, 0.10, 0.08, 0.96))
+    background:SetXY(x, y)
+    background.touchable = true
+    state.root:AddChild(background)
+    background.onClick:Add(function(context)
+        state.panelOpen = not state.panelOpen
+        if state.panelOpen then
+            refreshPanel()
+            if state.filterButtonLabel ~= nil then
+                state.filterButtonLabel.text = "Traits filter  ▴"
+            end
+        else
+            destroyPanel()
+            if state.filterButtonLabel ~= nil then
+                state.filterButtonLabel.text = "Traits filter  ▾"
+            end
+        end
+    end)
+
+    local label = addText(state.root, "Traits filter  ▾", x + 4, y, buttonWidth - 8,
+        buttonHeight, 13, CS.UnityEngine.Color(0.94, 0.89, 0.80, 1), nil)
+    state.filterButton = background
+    state.filterButtonLabel = label
+end
+
+local function removeFilterButton()
+    removeFromRoot(state.filterButton)
+    removeFromRoot(state.filterButtonLabel)
+    state.filterButton = nil
+    state.filterButtonLabel = nil
+    destroyPanel()
+end
+
+local function writeDebugDump()
+    local path = CS.System.IO.Path.Combine(CS.UnityEngine.Application.persistentDataPath,
+        "SpiritMasterTraitFilter-debug.txt")
+    local lines = { "Spirit Master Hall Trait Filter debug dump" }
+    for i = 1, #state.records do
+        local record = state.records[i]
+        lines[#lines + 1] = "Card " .. tostring(i) .. " NPC=" .. tostring(record.npcId)
+        for j = 1, #(record.texts or {}) do
+            lines[#lines + 1] = "  " .. tostring(record.texts[j])
+        end
+        local traits = {}
+        for traitId, _ in pairs(record.traits) do
+            traits[#traits + 1] = traitId
+        end
+        table.sort(traits)
+        lines[#lines + 1] = "  traits=" .. table.concat(traits, ", ")
+    end
+    pcall(function()
+        CS.System.IO.File.WriteAllText(path, table.concat(lines, "\n"))
+    end)
+    logInfo("Debug dump: " .. tostring(path))
+end
+
+local function leaveHall()
+    restoreCards()
+    removeFilterButton()
+    state.wnd = nil
+    state.eventWnd = nil
+    state.root = nil
+end
+
+local function updateHall()
+    local wnd = getCurrentWindow()
+    if wnd == nil then
+        if state.wnd ~= nil then
+            leaveHall()
+        end
+        return
+    end
+
+    if state.wnd ~= wnd then
+        if state.wnd ~= nil then
+            leaveHall()
+        end
+        state.wnd = wnd
+        if not state.windowLogged then
+            state.windowLogged = true
+            logInfo("Spirit Master Hall detected; preparing the filter control.")
+        end
+        state.root = CS.FairyGUI.GRoot.inst
+        state.records = {}
+        state.statesByCard = {}
+        state.list = nil
+        state.available = {}
+        state.selected = {}
+        state.mode = "AND"
+        state.nextScan = 0
+        state.panelOpen = false
+    end
+
+    if state.root == nil then
+        state.root = CS.FairyGUI.GRoot.inst
+    end
+    if state.root == nil then
+        if not state.rootLogged then
+            state.rootLogged = true
+            logWarning("FairyGUI GRoot.inst is not available yet; waiting for the UI root.")
+        end
+        return
+    end
+
+    ensureFilterButton()
+
+    local now = CS.UnityEngine.Time.unscaledTime
+    if now < state.nextScan then
+        return
+    end
+    state.nextScan = now + 0.40
+
+    if syncCards(wnd) then
+        local availabilityChanged = recalculateAvailability()
+        applyFilter()
+        if state.panelOpen and availabilityChanged then
+            refreshPanel()
+        end
+    end
+end
+
+function mod:OnInit()
+    local typeOk, typeError = pcall(function()
+        state.wndType = CS.XiaWorld.UI.InGame.Wnd_ZhaoLanWindow
+        xlua.private_accessible(state.wndType)
+    end)
+    if typeOk and state.wndType ~= nil then
+        logInfo("Resolved XiaWorld.UI.InGame.Wnd_ZhaoLanWindow.")
+    else
+        logWarning("Could not resolve Wnd_ZhaoLanWindow: " .. tostring(typeError))
+    end
+
+    local eventOk, eventError = pcall(function()
+        local eventMod = GameMain:GetMod("_Event")
+        if eventMod ~= nil then
+            eventMod:RegisterEvent(CS.XiaWorld.g_emEvent.WindowEvent, self.OnWindowEvent, self)
+        end
+    end)
+    if not eventOk then
+        logWarning("WindowEvent registration failed; using the window singleton fallback: " .. tostring(eventError))
+    end
+
+    loadFavorites()
+    logInfo("Loaded Lua-only trait filter. Waiting for the Spirit Master Hall.")
+end
+
+function mod:OnWindowEvent(evt, thing, objects)
+    if objects == nil or state.wndType == nil then
+        return
+    end
+    local window = safeGet(objects, 0)
+    if window == nil then
+        return
+    end
+    local ok, windowType = safeCall(window, "GetType")
+    if ok and windowType == state.wndType then
+        state.eventWnd = window
+    end
+end
+
+local function onModTick(_)
+    if not state.stepLogged then
+        state.stepLogged = true
+        logInfo("OnStep callback is running.")
+    end
+    local ok, err = pcall(function()
+        if CS.UnityEngine.Input.GetKeyDown(CS.UnityEngine.KeyCode.F9) then
+            writeDebugDump()
+        end
+        updateHall()
+    end)
+    if not ok then
+        local message = tostring(err)
+        if state.lastError ~= message then
+            state.lastError = message
+            logWarning(message)
+        end
+    end
+end
+
+-- OnStep is the recurring lifecycle callback used by ACS Lua mods.
+-- Keep OnRender as a harmless compatibility fallback for loaders that expose it.
+function mod:OnStep(dt)
+    onModTick(dt)
+end
+
+function mod:OnRender(dt)
+    onModTick(dt)
+end
+
+function mod:OnExit()
+    pcall(leaveHall)
+end
