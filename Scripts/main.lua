@@ -671,6 +671,13 @@ local function applyFilter()
         end
     end
 
+    if sameNpcSequence(filteredNpcs, state.lastAppliedNpcs) then
+        -- Do not rebuild the virtual list on every 0.4-second scan. A rebuild
+        -- would reset its scroll position even when the filter result is unchanged.
+        state.filteredCount = #filteredNpcs
+        return
+    end
+
     local ok, err = refreshVirtualRecruitList(state.wnd, filteredNpcs)
     if not ok then
         logSyncStatus(err or "could not refresh virtual recruit list")
