@@ -2,8 +2,8 @@
   "Name": "SpiritMasterTraitFilter",
   "DisplayName": "Spirit Master Hall Trait Filter",
   "GameVersion": 1.177,
-  "Version": 1.03,
-  "Desc": "Filter Spirit Master Hall recruits by traits using ALL/ANY matching. Single collapsible panel, saved panel state, and graphical checkboxes.",
+  "Version": 1.04,
+  "Desc": "Filter Spirit Master Hall recruits by traits using ALL/ANY matching. Single collapsible, draggable panel with saved open/closed state and graphical checkboxes.",
   "Author": "OpenAI",
   "Tags": ["Function", "Usability"],
   "IncreasedDesc": "Lua-only build. No compiler, C# project, or ModLoaderLite dependency required."
