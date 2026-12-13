@@ -1,49 +1,72 @@
 -- Spirit Master Hall Trait Filter entry point.
--- xLua recommends loading dependent files with require from a main script.
--- Add this mod's Scripts directory to package.path when the loader exposes the
--- current source path; otherwise use the game's configured Lua module searchers.
+-- ACS executes mod Lua through a virtual xLua chunk (for example,
+-- [string "SpiritMasterTraitFilter"]), so debug.getinfo() does not provide
+-- a real source path and package.path cannot be based on this script's name.
+-- Resolve the installed mod directory through the game's ModsMgr API instead.
 
-local function extendModuleSearchPath()
-    pcall(function()
-        if package == nil or type(package.path) ~= "string" then
-            return
-        end
-        local source = nil
-        if debug ~= nil and type(debug.getinfo) == "function" then
-            local info = debug.getinfo(1, "S")
-            source = info ~= nil and info.source or nil
-        end
-        if source == nil or source:sub(1, 1) ~= "@" then
-            return
-        end
+local MOD_NAME = "SpiritMasterTraitFilter"
 
-        local scriptPath = source:sub(2):gsub("\\", "/")
-        local scriptDirectory = scriptPath:match("^(.*)/[^/]+$")
-        if scriptDirectory == nil then
-            return
-        end
-
-        local modulePath = scriptDirectory .. "/?.lua"
-        local initPath = scriptDirectory .. "/?/init.lua"
-        if not package.path:find(modulePath, 1, true) then
-            package.path = modulePath .. ";" .. package.path
-        end
-        if not package.path:find(initPath, 1, true) then
-            package.path = initPath .. ";" .. package.path
-        end
+local function getScriptsPath()
+    local modData = nil
+    local findOk, findError = pcall(function()
+        modData = CS.ModsMgr.Instance:FindMod(MOD_NAME, nil, true)
     end)
+    if not findOk or modData == nil then
+        error("Could not locate installed mod through ModsMgr.FindMod: "
+            .. tostring(findError))
+    end
+
+    local modPath = nil
+    local pathOk, pathError = pcall(function()
+        modPath = tostring(modData.Path)
+    end)
+    if not pathOk or modPath == nil or modPath == "" or modPath == "nil" then
+        error("ModsMgr.FindMod returned no usable Path: " .. tostring(pathError))
+    end
+
+    return CS.System.IO.Path.Combine(modPath, "Scripts")
 end
 
-local function loadModule(app, moduleName)
-    local initializer = require(moduleName)
+local function loadModule(app, scriptsPath, moduleName)
+    local fileName = moduleName:match("^SpiritMasterTraitFilter%.([A-Za-z0-9_]+)$")
+    if fileName == nil then
+        error("Invalid module name: " .. tostring(moduleName))
+    end
+
+    local moduleDirectory = CS.System.IO.Path.Combine(
+        scriptsPath, "SpiritMasterTraitFilter")
+    local modulePath = CS.System.IO.Path.Combine(moduleDirectory, fileName .. ".lua")
+
+    local source = nil
+    local readOk, readError = pcall(function()
+        source = CS.System.IO.File.ReadAllText(modulePath)
+    end)
+    if not readOk or source == nil then
+        error("Could not read module file " .. tostring(modulePath)
+            .. ": " .. tostring(readError))
+    end
+
+    -- xLua embeds Lua 5.1-compatible loadstring and/or load depending on the
+    -- runtime build. Both compile a source string into a chunk in this LuaEnv.
+    local compile = loadstring or load
+    if type(compile) ~= "function" then
+        error("Neither loadstring nor load is available in this xLua runtime.")
+    end
+
+    local chunk, compileError = compile(source, "@" .. tostring(modulePath))
+    if type(chunk) ~= "function" then
+        error("Could not compile module " .. tostring(modulePath)
+            .. ": " .. tostring(compileError))
+    end
+
+    local initializer = chunk()
     if type(initializer) ~= "function" then
-        error("Module did not return an initializer: " .. moduleName)
+        error("Module did not return an initializer: " .. tostring(modulePath))
     end
     initializer(app)
 end
 
-extendModuleSearchPath()
-
+local scriptsPath = getScriptsPath()
 local app = {}
 local modules = {
     "SpiritMasterTraitFilter.core",
@@ -55,7 +78,7 @@ local modules = {
 }
 
 for i = 1, #modules do
-    local ok, err = pcall(loadModule, app, modules[i])
+    local ok, err = pcall(loadModule, app, scriptsPath, modules[i])
     if not ok then
         local message = "[SpiritMasterTraitFilter] Failed to load " .. modules[i]
             .. ": " .. tostring(err)
@@ -63,3 +86,5 @@ for i = 1, #modules do
         error(message)
     end
 end
+
+app.logInfo("Loaded all six Lua modules from " .. tostring(scriptsPath) .. ".")
