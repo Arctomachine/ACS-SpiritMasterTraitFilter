@@ -2,8 +2,8 @@
   "Name": "SpiritMasterTraitFilter",
   "DisplayName": "Spirit Master Hall Trait Filter",
   "GameVersion": 1.177,
-  "Version": 0.98,
-  "Desc": "Filter Spirit Master Hall recruits by traits using AND/OR matching. Includes favorites for rare traits.",
+  "Version": 0.99,
+  "Desc": "Filter Spirit Master Hall recruits by traits using ALL/ANY matching. Opens expanded by default and includes favorites for rare traits.",
   "Author": "OpenAI",
   "Tags": ["Function", "Usability"],
   "IncreasedDesc": "Lua-only build. No compiler, C# project, or ModLoaderLite dependency required."
