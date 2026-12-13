@@ -8,24 +8,8 @@ if mod == nil then
     mod = GameMain:NewMod(MOD_NAME)
 end
 
-local TRAITS = {
-    -- These IDs are the Name values stored in npc.PropertyMgr.FeatureList.
-    -- The checkbox options themselves are populated from the live recruit pool.
-    { id = "no_trait", label = "No trait" },
-    { id = "withdrawn", label = "Withdrawn", featureKey = "Distrust" },
-    { id = "pessimist", label = "Pessimist", featureKey = "Pessimism" },
-    { id = "light_sleeper", label = "Light sleeper", featureKey = "ShallowSleep" },
-    { id = "troubled", label = "Troubled", featureKey = "HeartKnot" },
-    { id = "dragon_blood", label = "Dragon blood", featureKey = "DragonBlood" },
-    { id = "demon_blood", label = "Demon blood", featureKey = "DemonBlood" },
-    { id = "warrior", label = "Warrior", featureKey = "Warrior" },
-    { id = "dark_dweller", label = "Dark dweller", featureKey = "DarkPatience" }
-}
+local NO_TRAIT = { id = "__no_trait__", label = "No trait" }
 
-local TRAIT_BY_ID = {}
-for i = 1, #TRAITS do
-    TRAIT_BY_ID[TRAITS[i].id] = TRAITS[i]
-end
 
 local state = {
     wnd = nil,
@@ -54,8 +38,10 @@ local state = {
     windowLogged = false,
     rootLogged = false,
     firstControlClickLogged = false,
-    visibleTraits = {},
-    featureScanLogged = false
+    visibleTraits = { NO_TRAIT },
+    featureScanLogged = false,
+    featureRegistry = {},
+    featureRegistryLoaded = false
 }
 
 local function logInfo(message)
@@ -103,6 +89,100 @@ local function safeCall(object, method, argument)
     return ok, result
 end
 
+local function normalizeLabel(value)
+    local text = tostring(value or ""):lower()
+    text = text:gsub("[^%w]+", " ")
+    text = text:gsub("%s+", " ")
+    text = text:gsub("^%s+", "")
+    text = text:gsub("%s+$", "")
+    return text
+end
+
+local function isTraitFavorite(trait)
+    if trait == nil then return false end
+    if state.favorites[trait.id] == true then return true end
+
+    -- Migrate the two default favorites created by versions 0.1–0.8.
+    -- The saved keys were fixed IDs; the current UI uses game feature IDs.
+    local label = normalizeLabel(trait.label)
+    if label == "dragon blood" and state.favorites.dragon_blood then return true end
+    if label == "demon blood" and state.favorites.demon_blood then return true end
+    return false
+end
+
+local function setTraitFavorite(trait)
+    if trait == nil then return end
+    if isTraitFavorite(trait) then
+        state.favorites[trait.id] = nil
+        local label = normalizeLabel(trait.label)
+        if label == "dragon blood" then state.favorites.dragon_blood = nil end
+        if label == "demon blood" then state.favorites.demon_blood = nil end
+    else
+        state.favorites[trait.id] = true
+    end
+    saveFavorites()
+end
+
+local function loadFeatureRegistry()
+    local definitions = nil
+    local ok = pcall(function()
+        definitions = NpcMgr.FeatureMgr:GetMapFeatureDefs()
+    end)
+    if not ok or definitions == nil then
+        return false
+    end
+
+    local normalType = nil
+    pcall(function()
+        normalType = CS.XiaWorld.g_emFeatureType.Normal
+    end)
+
+    local registry = {}
+    local function addDefinition(key, definition)
+        if key == nil or definition == nil then return end
+        local id = tostring(key)
+        local featureType = safeGet(definition, "Type")
+        if normalType ~= nil and featureType ~= normalType then
+            return
+        end
+
+        local displayName = safeGet(definition, "DisplayName")
+        local label = displayName ~= nil and tostring(displayName) or id
+        if label == "" then label = id end
+        registry[id] = { id = id, label = label }
+    end
+
+    -- ACS FeatureMgr returns a map of feature ID -> feature definition.
+    local pairsOk = pcall(function()
+        for key, definition in pairs(definitions) do
+            addDefinition(key, definition)
+        end
+    end)
+
+    -- Fall back to the .NET dictionary enumerator on xLua builds where pairs()
+    -- does not expose the generic dictionary.
+    if not pairsOk or next(registry) == nil then
+        pcall(function()
+            local enumerator = definitions:GetEnumerator()
+            while enumerator:MoveNext() do
+                local current = enumerator.Current
+                addDefinition(safeGet(current, "Key"), safeGet(current, "Value"))
+            end
+        end)
+    end
+
+    if next(registry) == nil then
+        return false
+    end
+
+    state.featureRegistry = registry
+    state.featureRegistryLoaded = true
+    local count = 0
+    for _ in pairs(registry) do count = count + 1 end
+    logInfo("Loaded " .. tostring(count) .. " normal feature definitions from NpcMgr.FeatureMgr.")
+    return true
+end
+
 local function detectTraits(npc)
     local propertyMgr = safeGet(npc, "PropertyMgr")
     local featureList = safeGet(propertyMgr, "FeatureList")
@@ -113,39 +193,39 @@ local function detectTraits(npc)
     local found = {}
     local featureNames = {}
     local count = tonumber(safeGet(featureList, "Count")) or 0
+    local hasNormalFeature = false
 
-    -- FeatureList is a .NET list; ACS Lua mods access it with zero-based indexes.
+    -- The candidate's FeatureList is authoritative. Each entry's Name is
+    -- the internal feature ID; use FeatureMgr definitions for display names.
     for i = 0, count - 1 do
         local ok, feature = pcall(function()
             return featureList[i]
         end)
         if ok and feature ~= nil then
-            local name = safeGet(feature, "Name")
-            if name ~= nil then
-                name = tostring(name)
-                featureNames[#featureNames + 1] = name
-                for j = 2, #TRAITS do
-                    local trait = TRAITS[j]
-                    if trait.featureKey == name then
-                        found[trait.id] = true
-                    end
+            local rawName = safeGet(feature, "Name")
+            if rawName ~= nil then
+                local featureId = tostring(rawName)
+                featureNames[#featureNames + 1] = featureId
+                local option = state.featureRegistry[featureId]
+
+                -- If the registry is not available yet, retain the discovered
+                -- ID as a temporary fallback label rather than guessing.
+                if option == nil and not state.featureRegistryLoaded then
+                    option = { id = featureId, label = featureId }
+                    state.featureRegistry[featureId] = option
+                end
+
+                if option ~= nil then
+                    found[featureId] = true
+                    hasNormalFeature = true
                 end
             end
         end
     end
 
-    -- "No trait" means none of the requested filter traits is on this NPC.
-    local hasRequestedTrait = false
-    for j = 2, #TRAITS do
-        if found[TRAITS[j].id] then
-            hasRequestedTrait = true
-            break
-        end
+    if not hasNormalFeature then
+        found[NO_TRAIT.id] = true
     end
-    if not hasRequestedTrait then
-        found.no_trait = true
-    end
-
     return found, featureNames, true
 end
 
@@ -364,21 +444,22 @@ local function recalculateAvailability()
     for i = 1, #state.records do
         local record = state.records[i]
         if record.baseVisible then
-            for traitId, _ in pairs(record.traits) do
-                available[traitId] = true
+            for featureId, _ in pairs(record.traits) do
+                available[featureId] = true
             end
         end
     end
+
     local changed = false
-    for traitId, _ in pairs(previous) do
-        if not available[traitId] then
+    for featureId, _ in pairs(previous) do
+        if not available[featureId] then
             changed = true
             break
         end
     end
     if not changed then
-        for traitId, _ in pairs(available) do
-            if not previous[traitId] then
+        for featureId, _ in pairs(available) do
+            if not previous[featureId] then
                 changed = true
                 break
             end
@@ -386,14 +467,28 @@ local function recalculateAvailability()
     end
     state.available = available
 
-    -- Populate the UI from features actually read off the current recruit NPCs.
-    -- Keep favorites and selected filters visible even when currently absent.
-    local visibleTraits = { TRAITS[1] }
-    for i = 2, #TRAITS do
-        local trait = TRAITS[i]
-        if available[trait.id] or state.favorites[trait.id] or state.selected[trait.id] then
-            visibleTraits[#visibleTraits + 1] = trait
+    local optionMap = { [NO_TRAIT.id] = NO_TRAIT }
+    for featureId, option in pairs(state.featureRegistry) do
+        if available[featureId] or state.selected[featureId] or isTraitFavorite(option) then
+            optionMap[featureId] = option
         end
+    end
+
+    local visibleTraits = { NO_TRAIT }
+    local keys = {}
+    for featureId, _ in pairs(optionMap) do
+        if featureId ~= NO_TRAIT.id then
+            keys[#keys + 1] = featureId
+        end
+    end
+    table.sort(keys, function(a, b)
+        local left = tostring(optionMap[a].label):lower()
+        local right = tostring(optionMap[b].label):lower()
+        if left == right then return a < b end
+        return left < right
+    end)
+    for i = 1, #keys do
+        visibleTraits[#visibleTraits + 1] = optionMap[keys[i]]
     end
 
     local optionsChanged = #visibleTraits ~= #state.visibleTraits
@@ -427,7 +522,6 @@ local function recalculateAvailability()
             .. " recruits. Feature IDs: " .. table.concat(names, ", "))
     end
 
-    -- Availability is informational only. Keep selected filters even when absent.
     return changed or optionsChanged
 end
 
@@ -562,7 +656,7 @@ local function loadFavorites()
         if CS.System.IO.File.Exists(path) then
             local contents = CS.System.IO.File.ReadAllText(path)
             for id in string.gmatch(tostring(contents), "[^\r\n]+") do
-                if TRAIT_BY_ID[id] ~= nil then
+                if id ~= "" then
                     state.favorites[id] = true
                 end
             end
@@ -719,14 +813,14 @@ local function refreshPanel()
         refreshPanel()
     end, state.mode == "OR")
 
-    addText(panel, "Traits from current recruits; star to keep an absent trait visible.",
+    addText(panel, "Features from current recruits; star to keep an absent feature visible.",
         13, 61, 252, 18, 10, CS.UnityEngine.Color(0.66, 0.63, 0.57, 1), nil)
 
     for i = 1, #state.visibleTraits do
         local trait = state.visibleTraits[i]
         local traitId = trait.id
         local selected = state.selected[traitId] == true
-        local favorite = state.favorites[traitId] == true
+        local favorite = isTraitFavorite(trait)
         local available = state.available[traitId] == true
         local rowY = 84 + (i - 1) * 25
         local checkText = selected and "[x] " or "[ ] "
@@ -759,24 +853,19 @@ local function refreshPanel()
 
         addClickTarget(panel, 235, rowY, 30, 23, function()
             logFirstControlClick("favorite", traitId)
-            if state.favorites[traitId] then
-                state.favorites[traitId] = nil
-            else
-                state.favorites[traitId] = true
-            end
-            saveFavorites()
+            setTraitFavorite(trait)
             applyFilter()
             refreshPanel()
         end)
     end
 
     local availableCount = 0
-    for i = 1, #TRAITS do
-        if state.available[TRAITS[i].id] then
+    for featureId, isAvailable in pairs(state.available) do
+        if isAvailable and featureId ~= NO_TRAIT.id then
             availableCount = availableCount + 1
         end
     end
-    addText(panel, "Available: " .. tostring(availableCount) .. "/" .. tostring(#TRAITS),
+    addText(panel, "Live features: " .. tostring(availableCount),
         14, 315, 115, 25, 10, CS.UnityEngine.Color(0.68, 0.65, 0.59, 1), nil)
     addButton(panel, "Clear", 145, 315, 55, 25, function()
         state.selected = {}
@@ -895,7 +984,7 @@ local function updateHall()
         state.statesByCard = {}
         state.list = nil
         state.available = {}
-        state.visibleTraits = { TRAITS[1] }
+        state.visibleTraits = { NO_TRAIT }
         state.featureScanLogged = false
         state.selected = {}
         state.mode = "AND"
@@ -912,6 +1001,10 @@ local function updateHall()
             logWarning("FairyGUI GRoot.inst is not available yet; waiting for the UI root.")
         end
         return
+    end
+
+    if not state.featureRegistryLoaded then
+        loadFeatureRegistry()
     end
 
     ensureFilterButton()
@@ -959,6 +1052,7 @@ function mod:OnInit()
     end
 
     loadFavorites()
+    loadFeatureRegistry()
     logInfo("Loaded Lua-only trait filter. Waiting for the Spirit Master Hall.")
 end
 
