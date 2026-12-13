@@ -1,13 +1,13 @@
 {
   "Name": "SpiritMasterTraitFilter",
-  "DisplayName": "Spirit Master Hall Trait Filter",
+  "DisplayName": "Spirit Master Hall Trait Filter / 灵官殿特质筛选",
   "GameVersion": 1.177,
   "Version": 1.06,
-  "Desc": "Filter Spirit Master Hall recruits by traits using ALL/ANY matching. Modular Lua implementation with reliable ACS mod-path module loading.",
-  "Author": "OpenAI",
+  "Desc": "Filter recruits in the Spirit Master Hall by their traits. Click the star to add a trait to favorites and pin it to the top of the list for easy access.\n\n按特质筛选灵官殿中的招募弟子。点击星标即可将特质加入收藏，并置顶显示，方便快速查找。",
+  "Author": "Carryonnaire",
   "Tags": [
     "Function",
     "Usability"
   ],
-  "IncreasedDesc": "Fixed module loading by resolving the installed mod path through ModsMgr. Lua-only; no compiler or ModLoaderLite dependency."
+  "IncreasedDesc": "v1.06: Modular Lua build with corrected module loading.\n1.06：模块化 Lua 版本，修复了模块加载问题。"
 }
