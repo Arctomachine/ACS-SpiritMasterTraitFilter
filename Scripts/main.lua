@@ -63,7 +63,15 @@ local state = {
     traitScrollThumb = nil,
     traitScrollTrackHeight = 0,
     traitScrollDragging = false,
-    traitScrollDragOffset = 0
+    traitScrollDragOffset = 0,
+    panelX = nil,
+    panelY = nil,
+    panelDragging = false,
+    panelDragMoved = false,
+    panelDragPointerX = nil,
+    panelDragPointerY = nil,
+    panelDragOriginX = nil,
+    panelDragOriginY = nil
 }
 
 local function logInfo(message)
@@ -1013,6 +1021,35 @@ local function getPanelPointerY(context)
     return tonumber(safeGet(localPosition, "y"))
 end
 
+local function getRootPointerPosition(context)
+    if context == nil then return nil, nil end
+    local inputEvent = safeGet(context, "inputEvent")
+    local globalX = tonumber(safeGet(inputEvent, "x"))
+    local globalY = tonumber(safeGet(inputEvent, "y"))
+    if globalX == nil or globalY == nil then
+        local position = safeGet(inputEvent, "position")
+        globalX = tonumber(safeGet(position, "x"))
+        globalY = tonumber(safeGet(position, "y"))
+    end
+    if globalX == nil or globalY == nil then return nil, nil end
+
+    local root = state.root
+    if root ~= nil then
+        local ok, localPosition = pcall(function()
+            return root:GlobalToLocal(CS.UnityEngine.Vector2(globalX, globalY))
+        end)
+        if ok and localPosition ~= nil then
+            local x = tonumber(safeGet(localPosition, "x"))
+            local y = tonumber(safeGet(localPosition, "y"))
+            if x ~= nil and y ~= nil then return x, y end
+        end
+    end
+
+    -- The root is normally unscaled; keeping the raw pointer coordinates as a
+    -- fallback still permits movement if this FairyGUI build lacks conversion.
+    return globalX, globalY
+end
+
 local function addClickTarget(parent, x, y, w, h, onClick)
     -- GTextField.onClick does not reliably receive pointer input in this
     -- FairyGUI setup. Use a transparent GGraph hit target, like the working
@@ -1328,6 +1365,10 @@ local function refreshPanel()
         return
     end
 
+    if state.panel ~= nil then
+        state.panelX = tonumber(safeGet(state.panel, "x")) or state.panelX
+        state.panelY = tonumber(safeGet(state.panel, "y")) or state.panelY
+    end
     removeFromRoot(state.panel)
     state.panel = nil
     state.panelBody = nil
@@ -1352,12 +1393,22 @@ local function refreshPanel()
     local visibleRows = math.min(totalTraitRows, 12, maxRowsForScreen)
     local viewportHeight = visibleRows * 25
     local expandedHeight = 126 + viewportHeight
-    local expandedY = math.max(12, math.floor((rootHeight - expandedHeight) / 2))
-    local collapsedY = math.max(42, math.floor(rootHeight * 0.085))
+    -- Use one anchor for both expanded and collapsed states. The initial
+    -- location is centered vertically; after the player drags the header,
+    -- keep that position whenever the panel is rebuilt.
+    local defaultY = math.max(12, math.floor((rootHeight - expandedHeight) / 2))
+    local defaultX = math.max(12, rootWidth - panelWidth - 22)
+    local x = tonumber(state.panelX) or defaultX
+    local panelY = tonumber(state.panelY) or defaultY
+    local maxX = math.max(12, rootWidth - panelWidth - 12)
+    local maxY = math.max(12, rootHeight - expandedHeight - 12)
+    x = math.max(12, math.min(maxX, x))
+    panelY = math.max(12, math.min(maxY, panelY))
+    state.panelX = x
+    state.panelY = panelY
+
     local expanded = state.panelOpen == true
     local panelHeight = expanded and expandedHeight or headerHeight
-    local panelY = expanded and expandedY or collapsedY
-    local x = math.max(12, rootWidth - panelWidth - 22)
 
     local panel = CS.FairyGUI.GComponent()
     panel.name = "SpiritMasterTraitFilter.Panel"
@@ -1537,13 +1588,78 @@ local function refreshPanel()
     header:SetXY(0, 0)
     header.touchable = true
     panel:AddChild(header)
+
+    -- The header doubles as a drag handle. Capture the touch so movement
+    -- continues even after the pointer leaves the 32px header rectangle.
+    header.onTouchBegin:Add(function(context)
+        stopUiEventPropagation(context)
+        local pointerX, pointerY = getRootPointerPosition(context)
+        if pointerX == nil or pointerY == nil then return end
+        state.panelDragging = true
+        state.panelDragMoved = false
+        state.panelDragPointerX = pointerX
+        state.panelDragPointerY = pointerY
+        state.panelDragOriginX = tonumber(safeGet(panel, "x")) or x
+        state.panelDragOriginY = tonumber(safeGet(panel, "y")) or panelY
+        local captured, captureError = pcall(function()
+            context:CaptureTouch()
+        end)
+        if not captured and not state.panelDragCaptureWarningLogged then
+            state.panelDragCaptureWarningLogged = true
+            logWarning("Could not capture filter-panel header touch: " .. tostring(captureError))
+        end
+    end)
+
+    header.onTouchMove:Add(function(context)
+        if not state.panelDragging then return end
+        stopUiEventPropagation(context)
+        local pointerX, pointerY = getRootPointerPosition(context)
+        if pointerX == nil or pointerY == nil then return end
+
+        local deltaX = pointerX - (state.panelDragPointerX or pointerX)
+        local deltaY = pointerY - (state.panelDragPointerY or pointerY)
+        if math.abs(deltaX) > 2 or math.abs(deltaY) > 2 then
+            state.panelDragMoved = true
+        end
+
+        local nextX = (state.panelDragOriginX or x) + deltaX
+        local nextY = (state.panelDragOriginY or panelY) + deltaY
+        local rootWidthNow = tonumber(safeGet(state.root, "width")) or rootWidth
+        local rootHeightNow = tonumber(safeGet(state.root, "height")) or rootHeight
+        local maxXNow = math.max(12, rootWidthNow - panelWidth - 12)
+        -- Keep the expanded body on-screen even when the panel is collapsed.
+        local maxYNow = math.max(12, rootHeightNow - expandedHeight - 12)
+        nextX = math.max(12, math.min(maxXNow, nextX))
+        nextY = math.max(12, math.min(maxYNow, nextY))
+
+        panel:SetXY(nextX, nextY)
+        state.panelX = nextX
+        state.panelY = nextY
+    end)
+
+    header.onTouchEnd:Add(function(context)
+        stopUiEventPropagation(context)
+        state.panelDragging = false
+        state.panelDragPointerX = nil
+        state.panelDragPointerY = nil
+        state.panelDragOriginX = nil
+        state.panelDragOriginY = nil
+    end)
+
     header.onClick:Add(function(context)
         stopUiEventPropagation(context)
+        -- FairyGUI may dispatch Click after TouchEnd. Do not treat a completed
+        -- drag as a click that collapses the panel.
+        if state.panelDragMoved then
+            state.panelDragMoved = false
+            return
+        end
         state.panelOpen = not state.panelOpen
         savePanelState()
         body.visible = state.panelOpen
         panel:SetSize(panelWidth, state.panelOpen and expandedHeight or headerHeight)
-        panel:SetXY(x, state.panelOpen and expandedY or collapsedY)
+        -- Deliberately do not move the panel: the header stays at the same
+        -- screen position in both states.
     end)
 
     addText(panel, "Traits filter", 12, 0, panelWidth - 24, headerHeight,
