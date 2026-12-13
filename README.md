@@ -42,6 +42,8 @@ Version 0.91 adds a .NET List enumerator fallback for reading `_shownpclist` and
 - `WindowEvent callback received its first invocation.`
 - `Detected Spirit Master Hall through WindowEvent`
 - `Spirit Master Hall detected; preparing the filter control.`
+- A successful recruit-list sync should produce `Read NPC FeatureList for N/N recruits. Feature IDs: ...`.
+- If synchronization fails, provide the latest `Recruit-list sync: ...` line together with the checkbox result.
 - After the first checkbox or star interaction: `First trait control click received: ...`.
 
-If the hall's window class is named differently on your game build, the mod logs up to twelve other window names. If the callback is still not reached, the log will distinguish that from a name mismatch. If the button appears but trait matching is wrong, press F9 and provide the generated debug file.
+If the hall's window class is named differently on your game build, the mod logs up to twelve other window names. If the button appears but trait options are not populated, the new sync diagnostic identifies which collection or UI binding is missing. Press F9 to write a debug file when records have been created.
