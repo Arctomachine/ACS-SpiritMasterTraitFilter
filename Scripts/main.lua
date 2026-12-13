@@ -446,6 +446,15 @@ local function refreshVirtualRecruitList(wnd, targetNpcs)
         uiList.numItems = #targetNpcs
     end)
     if not countSet then
+        -- Keep the underlying list and virtual UI consistent if FairyGUI rejects
+        -- the new logical count.
+        pcall(function() npcList:Clear() end)
+        local rollback = state.sourceNpcs or {}
+        for i = 1, #rollback do
+            pcall(function() npcList:Add(rollback[i]) end)
+        end
+        pcall(function() uiList.numItems = #rollback end)
+        pcall(function() uiList:RefreshVirtualList() end)
         return false, "GList.numItems assignment failed: " .. tostring(countError)
     end
 
