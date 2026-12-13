@@ -7,7 +7,7 @@ Lua-only mod for Amazing Cultivation Simulator. It does not need a C# build, DLL
 - Filter recruits by card-visible features present in the current recruit pool. Options and display names are read dynamically from `NpcMgr.FeatureMgr:GetMapFeatureDefs()` and each recruit's `Npc.FeatureList` (with `PropertyMgr.FeatureList` as a fallback). The card-hidden `NoHair` entry is excluded.
 - AND mode requires every selected trait; OR mode requires at least one.
 - **No trait** matches recruits with no non-hidden, non-excluded feature entries. Unknown non-hidden feature IDs prevent a false no-trait match, even when they cannot be offered as a checkbox.
-- The trait panel shows a clipped page of entries and supports mouse-wheel and arrow-button scrolling.
+- The trait panel uses nearly the full available screen height, showing as many trait rows as fit; mouse-wheel and arrow-button scrolling remain available.
 - Features not present among current recruits are omitted unless selected or favorited, in which case they remain visible and selectable. Favorites are independent of filter selection; starring or unstarring a feature never changes its checkbox.
 - Dragon blood and Demon blood are favorited on first launch.
 - Favorites are stored in `Application.persistentDataPath/SpiritMasterTraitFilter.favorites`, outside the mod folder.
@@ -41,6 +41,6 @@ The recruit list is a FairyGUI virtual `GList` at `UIInfo.m_n355.m_n355`. The mo
 
 When the Hall reports that it is hidden, the mod restores the original NPC backing collection but does not touch the closing list's `numItems` or ScrollPane. If the same list is reused, the logical count is repaired after the Hall is shown again.
 
-Version 0.91 added a .NET List enumerator fallback and synchronization diagnostics. Version 0.92 corrected the virtual-list assumption. Version 0.93 improves hidden-feature detection for the no-trait option, excludes `NoHair` from the card filter, bounds and clips the trait selector, and defers virtual-list count restoration until the Hall is open again.
+Version 0.91 added a .NET List enumerator fallback and synchronization diagnostics. Version 0.92 corrected the virtual-list assumption. Version 0.93 improves hidden-feature detection for the no-trait option, excludes `NoHair` from the card filter, bounds and clips the trait selector, and defers virtual-list count restoration until the Hall is open again. Version 0.94 expands the trait panel and viewport to use nearly the full screen height, binds each row's click handlers to its own trait ID, and logs checkbox/favorite state changes and favorite-save failures.
 
 The game runtime is not available in this build environment, so this release has not been live-tested. After opening the Hall, the log should show `Read NPC FeatureList for N/N recruits`. Selecting a trait should produce `Trait filter applied: mode=... selected=... visible=X/Y`. If synchronization fails, provide the latest `Recruit-list sync: ...` line. Press **F9** to write a feature-ID diagnostic file to `Application.persistentDataPath/SpiritMasterTraitFilter-debug.txt`.
