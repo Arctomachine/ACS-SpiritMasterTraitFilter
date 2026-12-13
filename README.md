@@ -7,7 +7,7 @@ Lua-only mod for Amazing Cultivation Simulator. It does not need a C# build, DLL
 - Filter Spirit Master Hall recruits by the nine visible traits: No trait, Withdrawn, Pessimist, Light sleeper, Troubled, Dragon blood, Demon blood, Warrior, and Dark dweller.
 - AND mode requires every selected trait; OR mode requires at least one.
 - Non-matching recruit cards are hidden. Their original visibility and positions are restored when the hall closes.
-- Traits not present among the current recruits are dimmed, but all traits remain selectable. Availability is informational and does not disable filtering.
+- Traits not present among the current recruits are dimmed, but all traits remain selectable. Availability is informational and does not disable filtering. Favorites are independent of filter selection; starring or unstarring a trait never changes its checkbox.
 - Dragon blood and Demon blood are favorited on first launch.
 - Favorites are stored in `Application.persistentDataPath/SpiritMasterTraitFilter.favorites`, outside the mod folder.
 - Press **F9** while the hall is open to write a card-text diagnostic file to `Application.persistentDataPath/SpiritMasterTraitFilter-debug.txt`.
