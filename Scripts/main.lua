@@ -133,7 +133,7 @@ local function isTraitFavorite(trait)
 end
 
 local function setTraitFavorite(trait)
-    if trait == nil then return end
+    if trait == nil then return false, false end
     if isTraitFavorite(trait) then
         state.favorites[trait.id] = nil
         local label = normalizeLabel(trait.label)
@@ -142,7 +142,8 @@ local function setTraitFavorite(trait)
     else
         state.favorites[trait.id] = true
     end
-    saveFavorites()
+    local saved = saveFavorites()
+    return isTraitFavorite(trait), saved
 end
 
 local function loadFeatureRegistry()
@@ -822,9 +823,13 @@ saveFavorites = function()
         end
     end
     table.sort(ids)
-    pcall(function()
+    local ok, err = pcall(function()
         CS.System.IO.File.WriteAllText(favoriteFilePath(), table.concat(ids, "\n"))
     end)
+    if not ok then
+        logWarning("Could not save favorites: " .. tostring(err))
+    end
+    return ok
 end
 
 local function loadFavorites()
@@ -946,6 +951,34 @@ local function destroyPanel()
     state.panelOpen = false
 end
 
+local function makeTraitSelectionHandler(traitId)
+    -- Bind the row ID in this handler's own scope. This avoids callbacks
+    -- accidentally depending on the generic-for loop's control variables.
+    local id = tostring(traitId)
+    return function()
+        logFirstControlClick("checkbox", id)
+        local selected = not (state.selected[id] == true)
+        state.selected[id] = selected and true or nil
+        logInfo("Trait checkbox toggled: id=" .. id .. " selected=" .. tostring(selected))
+        applyFilter()
+        logFilterResult()
+        refreshPanel()
+    end
+end
+
+local function makeTraitFavoriteHandler(traitId, traitLabel)
+    local id = tostring(traitId)
+    local label = tostring(traitLabel or id)
+    return function()
+        logFirstControlClick("favorite", id)
+        local favorite, saved = setTraitFavorite({ id = id, label = label })
+        logInfo("Trait favorite toggled: id=" .. id .. " favorite=" .. tostring(favorite)
+            .. " saved=" .. tostring(saved))
+        applyFilter()
+        refreshPanel()
+    end
+end
+
 local function renderTraitRows()
     local viewport = state.traitViewport
     if viewport == nil then
@@ -965,7 +998,8 @@ local function renderTraitRows()
 
     for i = firstIndex, lastIndex do
         local trait = traits[i]
-        local traitId = trait.id
+        local traitId = tostring(trait.id)
+        local traitLabel = tostring(trait.label or traitId)
         local selected = state.selected[traitId] == true
         local favorite = isTraitFavorite(trait)
         local available = state.available[traitId] == true
@@ -978,40 +1012,24 @@ local function renderTraitRows()
             labelColor = CS.UnityEngine.Color(0.43, 0.41, 0.38, 1)
         end
 
-        addText(viewport, checkText .. trait.label, 2, rowY, 216, 23, 12, labelColor, nil)
+        addText(viewport, checkText .. traitLabel, 2, rowY, 216, 23, 12, labelColor, nil)
 
         local starColor = favorite and CS.UnityEngine.Color(0.98, 0.78, 0.25, 1)
             or CS.UnityEngine.Color(0.58, 0.55, 0.49, 1)
         addText(viewport, favorite and "★" or "☆", 222, rowY, 24, 23, 15, starColor, nil)
 
-        addClickTarget(viewport, 0, rowY, 218, 23, function()
-            logFirstControlClick("checkbox", traitId)
-            if state.selected[traitId] then
-                state.selected[traitId] = nil
-            else
-                state.selected[traitId] = true
-            end
-            applyFilter()
-            logFilterResult()
-            refreshPanel()
-        end)
-
-        addClickTarget(viewport, 220, rowY, 28, 23, function()
-            logFirstControlClick("favorite", traitId)
-            setTraitFavorite(trait)
-            applyFilter()
-            refreshPanel()
-        end)
+        addClickTarget(viewport, 0, rowY, 218, 23,
+            makeTraitSelectionHandler(traitId))
+        addClickTarget(viewport, 220, rowY, 28, 23,
+            makeTraitFavoriteHandler(traitId, traitLabel))
     end
 
     if state.traitScrollLabel ~= nil then
         if #traits == 0 then
             state.traitScrollLabel.text = "No traits in current recruit pool"
         else
-            local shownFirst = firstIndex
-            local shownLast = lastIndex
-            state.traitScrollLabel.text = "Showing " .. tostring(shownFirst) .. "-"
-                .. tostring(shownLast) .. " of " .. tostring(#traits) .. " · use wheel or arrows"
+            state.traitScrollLabel.text = "Showing " .. tostring(firstIndex) .. "-"
+                .. tostring(lastIndex) .. " of " .. tostring(#traits) .. " · use wheel or arrows"
         end
     end
 end
@@ -1037,9 +1055,11 @@ local function refreshPanel()
     local panelWidth = 278
     local rootWidth = tonumber(safeGet(state.root, "width")) or 1280
     local rootHeight = tonumber(safeGet(state.root, "height")) or 720
-    local panelHeight = math.max(352, math.min(500, rootHeight - 100))
+    -- Use nearly the full available screen height instead of the former
+    -- 500 px panel / 250 px viewport caps. Keep a small margin around it.
+    local panelHeight = math.max(300, rootHeight - 64)
     local x = math.max(12, rootWidth - panelWidth - 22)
-    local y = math.max(40, math.min(rootHeight - panelHeight - 14, 142))
+    local y = math.max(12, math.floor((rootHeight - panelHeight) / 2))
 
     local panel = CS.FairyGUI.GComponent()
     panel.name = "SpiritMasterTraitFilter.Panel"
@@ -1084,7 +1104,7 @@ local function refreshPanel()
 
     -- Keep a bounded page of entries on screen. Mouse-wheel and arrow controls
     -- move through the full set without allowing the rows to spill over the UI.
-    local viewportHeight = math.max(120, math.min(250, panelHeight - 220))
+    local viewportHeight = math.max(120, panelHeight - 156)
     local viewport = CS.FairyGUI.GComponent()
     viewport.name = "SpiritMasterTraitFilter.TraitViewport"
     viewport:SetSize(252, viewportHeight)
@@ -1097,7 +1117,7 @@ local function refreshPanel()
     end)
     panel:AddChild(viewport)
     state.traitViewport = viewport
-    state.traitVisibleRows = math.max(1, math.min(10, math.floor(viewportHeight / 25)))
+    state.traitVisibleRows = math.max(1, math.floor(viewportHeight / 25))
 
     -- Attach to the viewport's display container so mouse-wheel events bubble
     -- from the trait rows without needing a separately constructed ScrollPane.
