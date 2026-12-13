@@ -9,15 +9,17 @@ if mod == nil then
 end
 
 local TRAITS = {
-    { id = "no_trait", label = "No trait", aliases = { "no trait", "none" } },
-    { id = "withdrawn", label = "Withdrawn", aliases = { "withdrawn" } },
-    { id = "pessimist", label = "Pessimist", aliases = { "pessimist" } },
-    { id = "light_sleeper", label = "Light sleeper", aliases = { "light sleeper", "light-sleeper", "light" } },
-    { id = "troubled", label = "Troubled", aliases = { "troubled" } },
-    { id = "dragon_blood", label = "Dragon blood", aliases = { "dragon blood", "dragon-blood" } },
-    { id = "demon_blood", label = "Demon blood", aliases = { "demon blood", "demon-blood" } },
-    { id = "warrior", label = "Warrior", aliases = { "warrior" } },
-    { id = "dark_dweller", label = "Dark dweller", aliases = { "dark dweller", "dark-dweller" } }
+    -- These IDs are the Name values stored in npc.PropertyMgr.FeatureList.
+    -- The checkbox options themselves are populated from the live recruit pool.
+    { id = "no_trait", label = "No trait" },
+    { id = "withdrawn", label = "Withdrawn", featureKey = "Distrust" },
+    { id = "pessimist", label = "Pessimist", featureKey = "Pessimism" },
+    { id = "light_sleeper", label = "Light sleeper", featureKey = "ShallowSleep" },
+    { id = "troubled", label = "Troubled", featureKey = "HeartKnot" },
+    { id = "dragon_blood", label = "Dragon blood", featureKey = "DragonBlood" },
+    { id = "demon_blood", label = "Demon blood", featureKey = "DemonBlood" },
+    { id = "warrior", label = "Warrior", featureKey = "Warrior" },
+    { id = "dark_dweller", label = "Dark dweller", featureKey = "DarkPatience" }
 }
 
 local TRAIT_BY_ID = {}
@@ -51,7 +53,9 @@ local state = {
     stepLogged = false,
     windowLogged = false,
     rootLogged = false,
-    firstControlClickLogged = false
+    firstControlClickLogged = false,
+    visibleTraits = {},
+    featureScanLogged = false
 }
 
 local function logInfo(message)
@@ -99,96 +103,50 @@ local function safeCall(object, method, argument)
     return ok, result
 end
 
-local function normalize(value)
-    if value == nil then
-        return ""
+local function detectTraits(npc)
+    local propertyMgr = safeGet(npc, "PropertyMgr")
+    local featureList = safeGet(propertyMgr, "FeatureList")
+    if featureList == nil then
+        return {}, {}, false
     end
-    local s = tostring(value):lower()
-    s = s:gsub("[^%w]+", " ")
-    s = s:gsub("%s+", " ")
-    s = s:gsub("^%s+", "")
-    s = s:gsub("%s+$", "")
-    return s
-end
-
-local function containsAlias(text, alias)
-    local normalizedText = normalize(text)
-    local normalizedAlias = normalize(alias)
-    if normalizedText == "" or normalizedAlias == "" then
-        return false
-    end
-    if normalizedText == normalizedAlias then
-        return true
-    end
-    local paddedText = " " .. normalizedText .. " "
-    local paddedAlias = " " .. normalizedAlias .. " "
-    return paddedText:find(paddedAlias, 1, true) ~= nil
-end
-
-local function addTextValue(values, value)
-    if value == nil then
-        return
-    end
-    local text = tostring(value)
-    text = text:gsub("^%s+", "")
-    text = text:gsub("%s+$", "")
-    if text ~= "" then
-        values[#values + 1] = text
-    end
-end
-
-local function collectCardTexts(node, values, depth, budget)
-    if node == nil or depth > 18 or budget.count >= 1400 then
-        return
-    end
-    budget.count = budget.count + 1
-
-    addTextValue(values, safeGet(node, "text"))
-    addTextValue(values, safeGet(node, "title"))
-
-    local count = tonumber(safeGet(node, "numChildren")) or 0
-    if count > 250 then
-        count = 250
-    end
-    for i = 0, count - 1 do
-        local ok, child = safeCall(node, "GetChildAt", i)
-        if ok and child ~= nil then
-            collectCardTexts(child, values, depth + 1, budget)
-        end
-    end
-end
-
-local function detectTraits(card)
-    local values = {}
-    collectCardTexts(card, values, 0, { count = 0 })
 
     local found = {}
-    for i = 2, #TRAITS do
-        local trait = TRAITS[i]
-        for j = 1, #trait.aliases do
-            local matched = false
-            for k = 1, #values do
-                if containsAlias(values[k], trait.aliases[j]) then
-                    matched = true
-                    break
+    local featureNames = {}
+    local count = tonumber(safeGet(featureList, "Count")) or 0
+
+    -- FeatureList is a .NET list; ACS Lua mods access it with zero-based indexes.
+    for i = 0, count - 1 do
+        local ok, feature = pcall(function()
+            return featureList[i]
+        end)
+        if ok and feature ~= nil then
+            local name = safeGet(feature, "Name")
+            if name ~= nil then
+                name = tostring(name)
+                featureNames[#featureNames + 1] = name
+                for j = 2, #TRAITS do
+                    local trait = TRAITS[j]
+                    if trait.featureKey == name then
+                        found[trait.id] = true
+                    end
                 end
-            end
-            if matched then
-                found[trait.id] = true
-                break
             end
         end
     end
 
-    local any = false
-    for key, _ in pairs(found) do
-        any = true
-        break
+    -- "No trait" means none of the requested filter traits is on this NPC.
+    local hasRequestedTrait = false
+    for j = 2, #TRAITS do
+        if found[TRAITS[j].id] then
+            hasRequestedTrait = true
+            break
+        end
     end
-    if not any then
+    if not hasRequestedTrait then
         found.no_trait = true
     end
-    return found, values
+
+    return found, featureNames, true
 end
 
 local function isEffectivelyVisible(object)
@@ -294,13 +252,14 @@ local function updateRecordFromCard(record, card, npc)
     local currentY = tonumber(safeGet(card, "y")) or 0
 
     if record == nil or record.npcId ~= npcId then
-        local traits, texts = detectTraits(card)
+        local traits, featureNames, featureRead = detectTraits(npc)
         return {
             card = card,
             npc = npc,
             npcId = npcId,
             traits = traits,
-            texts = texts,
+            featureNames = featureNames,
+            featureRead = featureRead,
             baseVisible = effectiveVisible,
             originalLocalVisible = localVisible,
             baseY = currentY,
@@ -313,7 +272,10 @@ local function updateRecordFromCard(record, card, npc)
     end
 
     record.npc = npc
-    record.texts = record.texts or {}
+    local traits, featureNames, featureRead = detectTraits(npc)
+    record.traits = traits
+    record.featureNames = featureNames
+    record.featureRead = featureRead
 
     -- Preserve the game's own Age/Gender/search visibility changes. A visibility
     -- value that differs from our last write is treated as an upstream change.
@@ -424,10 +386,49 @@ local function recalculateAvailability()
     end
     state.available = available
 
-    -- Availability is informational only. Keep the user's selected filters
-    -- even when no current candidate has that trait; choosing the filter may
-    -- intentionally produce an empty result until the recruit pool changes.
-    return changed
+    -- Populate the UI from features actually read off the current recruit NPCs.
+    -- Keep favorites and selected filters visible even when currently absent.
+    local visibleTraits = { TRAITS[1] }
+    for i = 2, #TRAITS do
+        local trait = TRAITS[i]
+        if available[trait.id] or state.favorites[trait.id] or state.selected[trait.id] then
+            visibleTraits[#visibleTraits + 1] = trait
+        end
+    end
+
+    local optionsChanged = #visibleTraits ~= #state.visibleTraits
+    if not optionsChanged then
+        for i = 1, #visibleTraits do
+            if state.visibleTraits[i].id ~= visibleTraits[i].id then
+                optionsChanged = true
+                break
+            end
+        end
+    end
+    state.visibleTraits = visibleTraits
+
+    if not state.featureScanLogged then
+        state.featureScanLogged = true
+        local readCount = 0
+        local unique = {}
+        for i = 1, #state.records do
+            local record = state.records[i]
+            if record.featureRead then
+                readCount = readCount + 1
+                for j = 1, #(record.featureNames or {}) do
+                    unique[record.featureNames[j]] = true
+                end
+            end
+        end
+        local names = {}
+        for name, _ in pairs(unique) do names[#names + 1] = name end
+        table.sort(names)
+        logInfo("Read NPC FeatureList for " .. tostring(readCount) .. "/" .. tostring(#state.records)
+            .. " recruits. Feature IDs: " .. table.concat(names, ", "))
+    end
+
+    -- Availability is informational only. Keep selected filters even when absent.
+    return changed or optionsChanged
 end
 
 local function hasSelection()
@@ -439,8 +440,9 @@ local function hasSelection()
     return false
 end
 
-local function matches(traits)
-    if not hasSelection() then
+local function matches(traits, featureRead)
+    if not hasSelection() or not featureRead then
+        -- Do not hide a candidate on the basis of missing/unreadable trait data.
         return true
     end
     if state.mode == "OR" then
@@ -467,7 +469,7 @@ local function applyFilter()
     local visibleRecords = {}
     for i = 1, #state.records do
         local record = state.records[i]
-        local show = record.baseVisible and matches(record.traits)
+        local show = record.baseVisible and matches(record.traits, record.featureRead)
         safeSet(record.card, "visible", show)
         record.lastAppliedVisible = show
         record.lastAppliedEffectiveVisible = isEffectivelyVisible(record.card)
@@ -630,6 +632,21 @@ local function logFirstControlClick(kind, traitId)
     end
 end
 
+local function logFilterResult()
+    local visible = 0
+    for i = 1, #state.records do
+        if state.records[i].lastAppliedVisible then visible = visible + 1 end
+    end
+    local selected = {}
+    for traitId, enabled in pairs(state.selected) do
+        if enabled then selected[#selected + 1] = traitId end
+    end
+    table.sort(selected)
+    logInfo("Trait filter applied: mode=" .. tostring(state.mode)
+        .. " selected=" .. table.concat(selected, ",")
+        .. " visible=" .. tostring(visible) .. "/" .. tostring(#state.records))
+end
+
 local function addButton(parent, text, x, y, w, h, onClick, active)
     local line = CS.UnityEngine.Color(0.65, 0.53, 0.36, 1)
     local fill
@@ -702,11 +719,11 @@ local function refreshPanel()
         refreshPanel()
     end, state.mode == "OR")
 
-    addText(panel, "Select traits to filter; star a trait to save it as a favorite.",
+    addText(panel, "Traits from current recruits; star to keep an absent trait visible.",
         13, 61, 252, 18, 10, CS.UnityEngine.Color(0.66, 0.63, 0.57, 1), nil)
 
-    for i = 1, #TRAITS do
-        local trait = TRAITS[i]
+    for i = 1, #state.visibleTraits do
+        local trait = state.visibleTraits[i]
         local traitId = trait.id
         local selected = state.selected[traitId] == true
         local favorite = state.favorites[traitId] == true
@@ -736,6 +753,7 @@ local function refreshPanel()
                 state.selected[traitId] = true
             end
             applyFilter()
+            logFilterResult()
             refreshPanel()
         end)
 
@@ -828,8 +846,9 @@ local function writeDebugDump()
     for i = 1, #state.records do
         local record = state.records[i]
         lines[#lines + 1] = "Card " .. tostring(i) .. " NPC=" .. tostring(record.npcId)
-        for j = 1, #(record.texts or {}) do
-            lines[#lines + 1] = "  " .. tostring(record.texts[j])
+        lines[#lines + 1] = "  featureListRead=" .. tostring(record.featureRead)
+        for j = 1, #(record.featureNames or {}) do
+            lines[#lines + 1] = "  feature=" .. tostring(record.featureNames[j])
         end
         local traits = {}
         for traitId, _ in pairs(record.traits) do
@@ -876,6 +895,8 @@ local function updateHall()
         state.statesByCard = {}
         state.list = nil
         state.available = {}
+        state.visibleTraits = { TRAITS[1] }
+        state.featureScanLogged = false
         state.selected = {}
         state.mode = "AND"
         state.nextScan = 0
