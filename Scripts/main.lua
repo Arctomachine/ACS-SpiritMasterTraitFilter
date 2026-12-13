@@ -424,15 +424,9 @@ local function recalculateAvailability()
     end
     state.available = available
 
-    local remove = {}
-    for traitId, _ in pairs(state.selected) do
-        if not available[traitId] and not state.favorites[traitId] then
-            remove[#remove + 1] = traitId
-        end
-    end
-    for i = 1, #remove do
-        state.selected[remove[i]] = nil
-    end
+    -- Availability is informational only. Keep the user's selected filters
+    -- even when no current candidate has that trait; choosing the filter may
+    -- intentionally produce an empty result until the recruit pool changes.
     return changed
 end
 
@@ -717,7 +711,6 @@ local function refreshPanel()
         local selected = state.selected[traitId] == true
         local favorite = state.favorites[traitId] == true
         local available = state.available[traitId] == true
-        local canSelect = available or favorite
         local rowY = 84 + (i - 1) * 25
         local checkText = selected and "[x] " or "[ ] "
         local labelColor
@@ -733,18 +726,18 @@ local function refreshPanel()
             or CS.UnityEngine.Color(0.58, 0.55, 0.49, 1)
         addText(panel, favorite and "★" or "☆", 237, rowY, 26, 23, 15, starColor, nil)
 
-        if canSelect then
-            addClickTarget(panel, 12, rowY, 220, 23, function()
-                logFirstControlClick("checkbox", traitId)
-                if state.selected[traitId] then
-                    state.selected[traitId] = nil
-                else
-                    state.selected[traitId] = true
-                end
-                applyFilter()
-                refreshPanel()
-            end)
-        end
+        -- Every trait remains selectable. Availability only changes the
+        -- label color; it must not disable the checkbox or the filter.
+        addClickTarget(panel, 12, rowY, 220, 23, function()
+            logFirstControlClick("checkbox", traitId)
+            if state.selected[traitId] then
+                state.selected[traitId] = nil
+            else
+                state.selected[traitId] = true
+            end
+            applyFilter()
+            refreshPanel()
+        end)
 
         addClickTarget(panel, 235, rowY, 30, 23, function()
             logFirstControlClick("favorite", traitId)
