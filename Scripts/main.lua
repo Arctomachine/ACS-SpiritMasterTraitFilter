@@ -23,10 +23,13 @@ local function extendModuleSearchPath()
             return
         end
 
-        local pathTemplate = scriptDirectory .. "/?.lua;"
-            .. scriptDirectory .. "/?/init.lua;"
-        if not package.path:find(pathTemplate, 1, true) then
-            package.path = pathTemplate .. package.path
+        local modulePath = scriptDirectory .. "/?.lua"
+        local initPath = scriptDirectory .. "/?/init.lua"
+        if not package.path:find(modulePath, 1, true) then
+            package.path = modulePath .. ";" .. package.path
+        end
+        if not package.path:find(initPath, 1, true) then
+            package.path = initPath .. ";" .. package.path
         end
     end)
 end
