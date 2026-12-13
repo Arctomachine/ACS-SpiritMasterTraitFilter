@@ -5,7 +5,7 @@
 ## Project identity
 
 - **Game:** Amazing Cultivation Simulator (ACS), game version metadata currently targets 1.177.
-- **Current mod version:** 1.05.
+- **Current mod version:** 1.06.
 - **Mod name:** `SpiritMasterTraitFilter`.
 - **Display name:** Spirit Master Hall Trait Filter.
 - **Implementation:** Lua-only, using the game's xLua/FairyGUI environment. No C# project, DLL, Harmony dependency, or ModLoaderLite dependency is required.
@@ -47,7 +47,9 @@ Scripts/
 
 ### `Scripts/main.lua`
 
-Small bootstrap only. It adds the current Scripts directory to `package.path` when xLua exposes the source filename, then `require`s each namespaced module in a fixed order. The module namespace is deliberately unique to avoid collisions with other mods in the shared Lua environment. Each module returns an initializer function that receives the same `app` table.
+Small bootstrap only. ACS executes this script through a virtual xLua chunk (the observed chunk name is `[string "SpiritMasterTraitFilter"]`), so `debug.getinfo()` does not provide a real filesystem path. Do not derive `package.path` from the chunk name and do not use `require` for this mod's sibling modules.
+
+The bootstrap resolves the installed mod directory with `CS.ModsMgr.Instance:FindMod("SpiritMasterTraitFilter", nil, true).Path`, appends `Scripts`, reads each module with `CS.System.IO.File.ReadAllText`, compiles it with `loadstring` (or `load` when that is the exposed Lua function), and calls the returned initializer. The module namespace is deliberately unique to avoid collisions in the game's shared Lua environment. Every module returns an initializer function that receives the same `app` table. This is the verified ACS-oriented file-loading strategy for this project; do not revert to `require` unless the actual game Lua loader/searcher configuration has been confirmed.
 
 ### `core.lua`
 
@@ -163,7 +165,7 @@ Do not reorder modules without checking their dependencies. Do not initialize th
 ## Development and validation
 
 - Keep the implementation Lua-only and compatible with the xLua runtime used by ACS.
-- Use `require` to load modules; do not use `dofile`, `loadfile`, or hard-coded installation paths. xLua's documented loading mechanism is `require`; the bootstrap adds the current Scripts directory to `package.path` where the source path is available.
+- Load the six modules from the resolved installed mod path using `ModsMgr.FindMod`, `System.IO.File.ReadAllText`, and `loadstring`/`load`. Do not use `require` for this mod's modules: ACS executes the entrypoint under a virtual chunk name, which does not expose a source filesystem path for `package.path` setup.
 - Keep module names namespaced under `SpiritMasterTraitFilter.*` to avoid collisions in the game's shared Lua environment.
 - Do not change the virtual-list model, WindowEvent binding signature, or hide-time restoration behavior without understanding the lifecycle constraints above.
 - Do not claim in-game testing unless the mod has actually been run in ACS. Static inspection and repository verification are not runtime testing.
@@ -171,6 +173,12 @@ Do not reorder modules without checking their dependencies. Do not initialize th
 - Keep player-facing installation and controls in `README.md`; keep internal architecture, data paths, integration notes, and agent guidance here.
 - **Update `CONTEXT.md` in the same change** whenever module boundaries, shared `app` exports, filtering semantics, UI interaction, persisted files, or ACS integration/lifecycle behavior changes. Update the file map and version when the project layout or mod version changes.
 - For every release, increment `Info.json` `Version` and make sure the README/context accurately describe user-visible behavior. Keep the README free of internal version-by-version history.
+
+## Recent regression note (v1.05 → v1.06)
+
+The v1.05 bootstrap attempted to add its own source directory to `package.path` using `debug.getinfo(1, "S").source`. In ACS the entrypoint is executed as a virtual source chunk named `[string "SpiritMasterTraitFilter"]`, not a path beginning with `@`; the path detection therefore returned without adding the mod's `Scripts` folder. `require("SpiritMasterTraitFilter.core")` then failed and no lifecycle hooks or UI were installed.
+
+Version 1.06 removes that dependency. It obtains the installed mod folder through `CS.ModsMgr.Instance:FindMod(MOD_NAME, nil, true).Path`, reads each module from `Scripts/SpiritMasterTraitFilter/<name>.lua`, compiles the source in the current xLua environment, and invokes the initializer. On failure, the bootstrap logs the concrete path/read/compile error to help distinguish lookup problems from Lua syntax errors.
 
 ## Known limitations and non-goals
 
