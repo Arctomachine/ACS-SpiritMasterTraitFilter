@@ -41,7 +41,8 @@ local state = {
     visibleTraits = { NO_TRAIT },
     featureScanLogged = false,
     featureRegistry = {},
-    featureRegistryLoaded = false
+    featureRegistryLoaded = false,
+    lastSyncStatus = nil
 }
 
 local function logInfo(message)
@@ -297,28 +298,34 @@ end
 local function getRecruitList(wnd)
     local ui = safeGet(wnd, "UIInfo")
     if ui == nil then
-        return nil
+        return nil, "window.UIInfo is nil"
     end
     local outer = safeGet(ui, "m_n355")
     if outer == nil then
-        return nil
+        return nil, "window.UIInfo.m_n355 is nil"
     end
     local list = safeGet(outer, "m_n355")
     if list == nil then
-        return nil
+        return nil, "window.UIInfo.m_n355.m_n355 is nil"
     end
-    return list
+    return list, nil
 end
 
 local function getNpcArray(wnd)
     local list = safeGet(wnd, "_shownpclist")
     if list == nil then
-        return nil
+        return nil, "window._shownpclist is nil"
     end
-    local result = {}
+
     local count = tonumber(safeGet(list, "Count"))
+    if count == 0 then
+        return {}, nil
+    end
+
+    -- First use the List<T> indexer. ACS uses zero-based C# list indices.
+    local result = {}
+    local indexed = count ~= nil
     if count ~= nil then
-        local indexed = true
         for i = 0, count - 1 do
             local ok, npc = pcall(function()
                 return list[i]
@@ -330,22 +337,36 @@ local function getNpcArray(wnd)
             result[#result + 1] = npc
         end
         if indexed and #result == count then
-            return result
+            return result, nil
         end
     end
 
-    -- Some xLua builds do not expose generic List<T> indexers. Fall back to the
-    -- collection enumerator; ACS Lua mods use pairs() for the same list types.
+    -- xLua does not expose every generic List<T> indexer consistently.
+    -- Try the .NET enumerator before pairs(), and verify the expected count.
     result = {}
-    local ok = pcall(function()
+    local enumOk = pcall(function()
+        local enumerator = list:GetEnumerator()
+        while enumerator:MoveNext() do
+            result[#result + 1] = enumerator.Current
+        end
+    end)
+    if enumOk and #result > 0 and (count == nil or #result == count) then
+        return result, nil
+    end
+
+    result = {}
+    local pairsOk = pcall(function()
         for _, npc in pairs(list) do
             result[#result + 1] = npc
         end
     end)
-    if not ok then
-        return nil
+    if pairsOk and (count == nil or #result == count) then
+        return result, nil
     end
-    return result
+
+    return nil, "could not enumerate window._shownpclist (Count=" .. tostring(count)
+        .. ", enumerator=" .. tostring(enumOk) .. ", pairs=" .. tostring(pairsOk)
+        .. ", items=" .. tostring(#result) .. ")"
 end
 
 local function getNpcId(npc)
@@ -431,17 +452,39 @@ local function notifyLayoutChanged(list)
     end
 end
 
+local function logSyncStatus(status)
+    if state.lastSyncStatus ~= status then
+        state.lastSyncStatus = status
+        logWarning("Recruit-list sync: " .. tostring(status))
+    end
+end
+
 local function syncCards(wnd)
-    local list = getRecruitList(wnd)
-    local npcs = getNpcArray(wnd)
-    if list == nil or npcs == nil then
+    local list, listError = getRecruitList(wnd)
+    if list == nil then
+        logSyncStatus(listError or "FairyGUI recruit list is unavailable")
         return false
     end
 
-    local itemCount = tonumber(safeGet(list, "numItems")) or 0
-    if itemCount ~= #npcs then
+    local npcs, npcError = getNpcArray(wnd)
+    if npcs == nil then
+        logSyncStatus(npcError or "candidate NPC list is unavailable")
         return false
     end
+
+    local itemCount = tonumber(safeGet(list, "numItems"))
+    if itemCount == nil then
+        logSyncStatus("recruit GList.numItems is unavailable (numChildren="
+            .. tostring(safeGet(list, "numChildren")) .. ", NPCs=" .. tostring(#npcs) .. ")")
+        return false
+    end
+    if itemCount ~= #npcs then
+        logSyncStatus("GList.numItems=" .. tostring(itemCount)
+            .. ", GList.numChildren=" .. tostring(safeGet(list, "numChildren"))
+            .. ", _shownpclist.Count/read=" .. tostring(#npcs))
+        return false
+    end
+
     if itemCount == 0 then
         for card, record in pairs(state.statesByCard) do
             safeSet(card, "visible", record.originalLocalVisible)
@@ -451,6 +494,10 @@ local function syncCards(wnd)
         state.statesByCard = {}
         state.available = {}
         state.list = list
+        if state.lastSyncStatus ~= nil then
+            logInfo("Recruit-list sync recovered: 0 candidate cards.")
+            state.lastSyncStatus = nil
+        end
         return true
     end
 
@@ -458,10 +505,14 @@ local function syncCards(wnd)
     for i = 0, itemCount - 1 do
         local ok, card = safeCall(list, "GetChildAt", i)
         if not ok or card == nil then
+            logSyncStatus("GList:GetChildAt(" .. tostring(i) .. ") failed"
+                .. " (numItems=" .. tostring(itemCount)
+                .. ", numChildren=" .. tostring(safeGet(list, "numChildren")) .. ")")
             return false
         end
         local npc = npcs[i + 1]
         if npc == nil then
+            logSyncStatus("NPC entry " .. tostring(i + 1) .. " is nil")
             return false
         end
 
@@ -473,6 +524,10 @@ local function syncCards(wnd)
 
     state.list = list
     state.records = records
+    if state.lastSyncStatus ~= nil then
+        logInfo("Recruit-list sync recovered: " .. tostring(#records) .. " candidate cards.")
+        state.lastSyncStatus = nil
+    end
     return true
 end
 
@@ -1024,6 +1079,7 @@ local function updateHall()
         state.available = {}
         state.visibleTraits = { NO_TRAIT }
         state.featureScanLogged = false
+        state.lastSyncStatus = nil
         state.selected = {}
         state.mode = "AND"
         state.nextScan = 0
