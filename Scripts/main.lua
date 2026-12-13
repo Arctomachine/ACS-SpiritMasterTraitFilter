@@ -45,7 +45,11 @@ local state = {
     lastSyncStatus = nil,
     sourceNpcs = nil,
     lastAppliedNpcs = nil,
-    filteredCount = 0
+    filteredCount = 0,
+    traitViewport = nil,
+    traitScrollLabel = nil,
+    traitScrollIndex = 0,
+    traitVisibleRows = 1
 }
 
 local function logInfo(message)
@@ -144,6 +148,8 @@ local function loadFeatureRegistry()
     end)
 
     local registry = {}
+    local hiddenInUiCount = 0
+    local unnamedCount = 0
     local function addDefinition(key, definition)
         if key == nil or definition == nil then return end
         local id = tostring(key)
@@ -152,10 +158,21 @@ local function loadFeatureRegistry()
             return
         end
 
+        -- The game keeps hidden/internal features in FeatureList too. They are
+        -- not presented as recruit-card traits, so they must not be filter keys
+        -- and must not prevent a recruit from matching "No trait".
+        local hideInUi = safeGet(definition, "HideInUI")
+        if hideInUi == true or tonumber(hideInUi) == 1 then
+            hiddenInUiCount = hiddenInUiCount + 1
+            return
+        end
+
         local displayName = safeGet(definition, "DisplayName")
-        local label = displayName ~= nil and tostring(displayName) or id
-        if label == "" then label = id end
-        registry[id] = { id = id, label = label }
+        if displayName == nil or tostring(displayName) == "" then
+            unnamedCount = unnamedCount + 1
+            return
+        end
+        registry[id] = { id = id, label = tostring(displayName) }
     end
 
     -- ACS FeatureMgr returns a map of feature ID -> feature definition.
@@ -185,7 +202,8 @@ local function loadFeatureRegistry()
     state.featureRegistryLoaded = true
     local count = 0
     for _ in pairs(registry) do count = count + 1 end
-    logInfo("Loaded " .. tostring(count) .. " normal feature definitions from NpcMgr.FeatureMgr.")
+    logInfo("Loaded " .. tostring(count) .. " card-visible normal feature definitions from NpcMgr.FeatureMgr; "
+        .. tostring(hiddenInUiCount) .. " hidden and " .. tostring(unnamedCount) .. " unnamed definitions skipped.")
     return true
 end
 
@@ -243,7 +261,7 @@ local function detectTraits(npc)
 
     local found = {}
     local featureNames = {}
-    local hasNormalFeature = false
+    local hasVisibleFeature = false
     for i = 1, #rawFeatures do
         local rawName = safeGet(rawFeatures[i], "Name")
         if rawName ~= nil then
@@ -260,12 +278,15 @@ local function detectTraits(npc)
 
             if option ~= nil then
                 found[featureId] = true
-                hasNormalFeature = true
+                hasVisibleFeature = true
             end
         end
     end
 
-    if not hasNormalFeature then
+    -- A recruit is "No trait" when none of its readable features are eligible
+    -- for display on the recruit cards. Hidden/internal FeatureList entries do
+    -- not count as visible traits.
+    if not hasVisibleFeature then
         found[NO_TRAIT.id] = true
     end
     return found, featureNames, true
@@ -436,7 +457,6 @@ local function refreshVirtualRecruitList(wnd, targetNpcs)
                 pcall(function() npcList:Add(rollback[j]) end)
             end
             pcall(function() uiList.numItems = #rollback end)
-            pcall(function() uiList:RefreshVirtualList() end)
             return false, "_shownpclist:Add() failed at " .. tostring(i)
                 .. ": " .. tostring(addError)
         end
@@ -454,16 +474,12 @@ local function refreshVirtualRecruitList(wnd, targetNpcs)
             pcall(function() npcList:Add(rollback[i]) end)
         end
         pcall(function() uiList.numItems = #rollback end)
-        pcall(function() uiList:RefreshVirtualList() end)
         return false, "GList.numItems assignment failed: " .. tostring(countError)
     end
 
-    -- Setting numItems is sufficient for FairyGUI virtual lists; explicitly
-    -- refresh too so same-count filters also re-render their recycled children.
-    pcall(function()
-        uiList:RefreshVirtualList()
-    end)
-
+    -- FairyGUI's virtual GList numItems setter immediately refreshes the list,
+    -- including same-count replacements. Calling RefreshVirtualList() here
+    -- queues a second delayed refresh that can outlive the Hall window.
     state.list = uiList
     state.lastAppliedNpcs = copyNpcArray(targetNpcs)
     state.filteredCount = #targetNpcs
@@ -703,11 +719,28 @@ local function applyFilter()
 end
 
 local function restoreCards()
-    -- Restore the untouched candidate snapshot before the hall closes.
+    -- Restore the untouched candidate snapshot before the hall closes. When
+    -- WindowEvent has already reported the Hall hidden, do not schedule a
+    -- virtual-list refresh against a disposed FairyGUI ScrollPane.
     if state.wnd ~= nil and state.sourceNpcs ~= nil then
-        pcall(function()
-            refreshVirtualRecruitList(state.wnd, state.sourceNpcs)
-        end)
+        if state.eventShowing and state.eventWnd == state.wnd then
+            pcall(function()
+                refreshVirtualRecruitList(state.wnd, state.sourceNpcs)
+            end)
+        else
+            local npcList = safeGet(state.wnd, "_shownpclist")
+            if npcList ~= nil then
+                pcall(function() npcList:Clear() end)
+                for i = 1, #state.sourceNpcs do
+                    local npc = state.sourceNpcs[i]
+                    pcall(function() npcList:Add(npc) end)
+                end
+            end
+            local uiList = getRecruitList(state.wnd)
+            if uiList ~= nil then
+                pcall(function() uiList.numItems = #state.sourceNpcs end)
+            end
+        end
     end
     state.records = {}
     state.statesByCard = {}
@@ -854,7 +887,88 @@ end
 local function destroyPanel()
     removeFromRoot(state.panel)
     state.panel = nil
+    state.traitViewport = nil
+    state.traitScrollLabel = nil
     state.panelOpen = false
+end
+
+local function renderTraitRows()
+    local viewport = state.traitViewport
+    if viewport == nil then
+        return
+    end
+
+    pcall(function()
+        viewport:RemoveChildren()
+    end)
+
+    local traits = state.visibleTraits or {}
+    local visibleRows = math.max(1, tonumber(state.traitVisibleRows) or 1)
+    local maxFirst = math.max(0, #traits - visibleRows)
+    state.traitScrollIndex = math.max(0, math.min(maxFirst, state.traitScrollIndex or 0))
+    local firstIndex = state.traitScrollIndex + 1
+    local lastIndex = math.min(#traits, firstIndex + visibleRows - 1)
+
+    for i = firstIndex, lastIndex do
+        local trait = traits[i]
+        local traitId = trait.id
+        local selected = state.selected[traitId] == true
+        local favorite = isTraitFavorite(trait)
+        local available = state.available[traitId] == true
+        local rowY = (i - firstIndex) * 25
+        local checkText = selected and "[x] " or "[ ] "
+        local labelColor
+        if available or traitId == NO_TRAIT.id then
+            labelColor = CS.UnityEngine.Color(0.91, 0.88, 0.81, 1)
+        else
+            labelColor = CS.UnityEngine.Color(0.43, 0.41, 0.38, 1)
+        end
+
+        addText(viewport, checkText .. trait.label, 2, rowY, 216, 23, 12, labelColor, nil)
+
+        local starColor = favorite and CS.UnityEngine.Color(0.98, 0.78, 0.25, 1)
+            or CS.UnityEngine.Color(0.58, 0.55, 0.49, 1)
+        addText(viewport, favorite and "★" or "☆", 222, rowY, 24, 23, 15, starColor, nil)
+
+        addClickTarget(viewport, 0, rowY, 218, 23, function()
+            logFirstControlClick("checkbox", traitId)
+            if state.selected[traitId] then
+                state.selected[traitId] = nil
+            else
+                state.selected[traitId] = true
+            end
+            applyFilter()
+            logFilterResult()
+            refreshPanel()
+        end)
+
+        addClickTarget(viewport, 220, rowY, 28, 23, function()
+            logFirstControlClick("favorite", traitId)
+            setTraitFavorite(trait)
+            applyFilter()
+            refreshPanel()
+        end)
+    end
+
+    if state.traitScrollLabel ~= nil then
+        if #traits == 0 then
+            state.traitScrollLabel.text = "No traits in current recruit pool"
+        else
+            local shownFirst = firstIndex
+            local shownLast = lastIndex
+            state.traitScrollLabel.text = "Showing " .. tostring(shownFirst) .. "-"
+                .. tostring(shownLast) .. " of " .. tostring(#traits) .. " · use wheel or arrows"
+        end
+    end
+end
+
+local function scrollTraitRows(deltaRows)
+    local traits = state.visibleTraits or {}
+    local visibleRows = math.max(1, tonumber(state.traitVisibleRows) or 1)
+    local maxFirst = math.max(0, #traits - visibleRows)
+    state.traitScrollIndex = math.max(0, math.min(maxFirst,
+        (state.traitScrollIndex or 0) + deltaRows))
+    renderTraitRows()
 end
 
 local function refreshPanel()
@@ -863,13 +977,15 @@ local function refreshPanel()
     end
     removeFromRoot(state.panel)
     state.panel = nil
+    state.traitViewport = nil
+    state.traitScrollLabel = nil
 
     local panelWidth = 278
-    local panelHeight = 352
     local rootWidth = tonumber(safeGet(state.root, "width")) or 1280
     local rootHeight = tonumber(safeGet(state.root, "height")) or 720
+    local panelHeight = math.max(352, math.min(500, rootHeight - 100))
     local x = math.max(12, rootWidth - panelWidth - 22)
-    local y = math.max(70, math.min(rootHeight - panelHeight - 14, 142))
+    local y = math.max(40, math.min(rootHeight - panelHeight - 14, 142))
 
     local panel = CS.FairyGUI.GComponent()
     panel.name = "SpiritMasterTraitFilter.Panel"
@@ -901,51 +1017,51 @@ local function refreshPanel()
         refreshPanel()
     end, state.mode == "OR")
 
-    addText(panel, "Features from current recruits; star to keep an absent feature visible.",
-        13, 61, 252, 18, 10, CS.UnityEngine.Color(0.66, 0.63, 0.57, 1), nil)
+    local scrollLabel = addText(panel, "", 13, 61, 202, 18, 9,
+        CS.UnityEngine.Color(0.66, 0.63, 0.57, 1), nil)
+    state.traitScrollLabel = scrollLabel
 
-    for i = 1, #state.visibleTraits do
-        local trait = state.visibleTraits[i]
-        local traitId = trait.id
-        local selected = state.selected[traitId] == true
-        local favorite = isTraitFavorite(trait)
-        local available = state.available[traitId] == true
-        local rowY = 84 + (i - 1) * 25
-        local checkText = selected and "[x] " or "[ ] "
-        local labelColor
-        if available then
-            labelColor = CS.UnityEngine.Color(0.91, 0.88, 0.81, 1)
-        else
-            labelColor = CS.UnityEngine.Color(0.43, 0.41, 0.38, 1)
+    addButton(panel, "▲", 219, 59, 24, 20, function()
+        scrollTraitRows(-4)
+    end, false)
+    addButton(panel, "▼", 247, 59, 24, 20, function()
+        scrollTraitRows(4)
+    end, false)
+
+    local viewportHeight = math.max(120, panelHeight - 150)
+    local viewport = CS.FairyGUI.GComponent()
+    viewport.name = "SpiritMasterTraitFilter.TraitViewport"
+    viewport:SetSize(252, viewportHeight)
+    viewport:SetXY(12, 84)
+    viewport.opaque = true
+    viewport.touchable = true
+    panel:AddChild(viewport)
+    state.traitViewport = viewport
+    state.traitVisibleRows = math.max(1, math.floor(viewportHeight / 25))
+
+    -- Attach to the viewport's display container so mouse-wheel events bubble
+    -- from the trait rows without needing a separately constructed ScrollPane.
+    local rootContainer = safeGet(viewport, "rootContainer")
+    local wheelListener = safeGet(rootContainer, "onMouseWheel")
+    if wheelListener ~= nil then
+        local wheelOk = pcall(function()
+            wheelListener:Add(function(context)
+                local inputEvent = safeGet(context, "inputEvent")
+                local wheelDelta = tonumber(safeGet(inputEvent, "mouseWheelDelta")) or 0
+                if wheelDelta ~= 0 then
+                    scrollTraitRows(wheelDelta > 0 and 3 or -3)
+                    pcall(function() context:PreventDefault() end)
+                end
+            end)
+        end)
+        if not wheelOk then
+            logWarning("Could not attach the trait-list mouse-wheel handler.")
         end
-
-        addText(panel, checkText .. trait.label, 14, rowY, 218, 23, 12, labelColor, nil)
-
-        local starColor = favorite and CS.UnityEngine.Color(0.98, 0.78, 0.25, 1)
-            or CS.UnityEngine.Color(0.58, 0.55, 0.49, 1)
-        addText(panel, favorite and "★" or "☆", 237, rowY, 26, 23, 15, starColor, nil)
-
-        -- Every trait remains selectable. Availability only changes the
-        -- label color; it must not disable the checkbox or the filter.
-        addClickTarget(panel, 12, rowY, 220, 23, function()
-            logFirstControlClick("checkbox", traitId)
-            if state.selected[traitId] then
-                state.selected[traitId] = nil
-            else
-                state.selected[traitId] = true
-            end
-            applyFilter()
-            logFilterResult()
-            refreshPanel()
-        end)
-
-        addClickTarget(panel, 235, rowY, 30, 23, function()
-            logFirstControlClick("favorite", traitId)
-            setTraitFavorite(trait)
-            applyFilter()
-            refreshPanel()
-        end)
+    else
+        logWarning("Trait-list viewport has no mouse-wheel event listener; use the arrow controls.")
     end
+
+    renderTraitRows()
 
     local availableCount = 0
     for featureId, isAvailable in pairs(state.available) do
@@ -953,14 +1069,16 @@ local function refreshPanel()
             availableCount = availableCount + 1
         end
     end
+    local footerY = panelHeight - 34
     addText(panel, "Live features: " .. tostring(availableCount),
-        14, 315, 115, 25, 10, CS.UnityEngine.Color(0.68, 0.65, 0.59, 1), nil)
-    addButton(panel, "Clear", 145, 315, 55, 25, function()
+        14, footerY, 115, 25, 10, CS.UnityEngine.Color(0.68, 0.65, 0.59, 1), nil)
+    addButton(panel, "Clear", 145, footerY, 55, 25, function()
         state.selected = {}
+        state.traitScrollIndex = 0
         applyFilter()
         refreshPanel()
     end, false)
-    addButton(panel, "Close", 207, 315, 58, 25, function()
+    addButton(panel, "Close", 207, footerY, 58, 25, function()
         destroyPanel()
         if state.filterButtonLabel ~= nil then
             state.filterButtonLabel.text = "Traits filter  ▾"
@@ -1075,6 +1193,7 @@ local function updateHall()
         state.sourceNpcs = nil
         state.lastAppliedNpcs = nil
         state.filteredCount = 0
+        state.traitScrollIndex = 0
         state.visibleTraits = { NO_TRAIT }
         state.featureScanLogged = false
         state.lastSyncStatus = nil
