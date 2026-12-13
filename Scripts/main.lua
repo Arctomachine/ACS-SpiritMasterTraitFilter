@@ -157,6 +157,7 @@ local function loadFeatureRegistry()
     end
 
     local registry = {}
+    local processedDefinitions = {}
     local hiddenFeatureIds = {}
     local hiddenInUiCount = 0
     local unnamedCount = 0
@@ -171,6 +172,8 @@ local function loadFeatureRegistry()
     local function addDefinition(key, definition)
         if key == nil or definition == nil then return end
         local id = tostring(key)
+        if processedDefinitions[id] then return end
+        processedDefinitions[id] = true
 
         -- HideInUI is the game's explicit signal that a feature is not shown
         -- in the normal UI. Record it before considering any feature category.
