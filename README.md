@@ -12,9 +12,9 @@ A Lua-only quality-of-life mod for **Amazing Cultivation Simulator** that filter
 ## Installation
 
 1. Download the repository ZIP and extract it.
-2. Place the `SpiritMasterTraitFilter` folder in the game's `Mods` directory.
+2. Rename the extracted folder to `SpiritMasterTraitFilter` and place it in the game's `Mods` directory.
 3. Confirm `Info.json` is directly inside `Mods/SpiritMasterTraitFilter`.
 4. Enable **Spirit Master Hall Trait Filter** in the in-game Mod Manager and restart the game.
 5. Open the Spirit Master Hall. The filter panel appears after the recruit list is ready.
 
-For project architecture and maintenance notes, see [CONTEXT.md](CONTEXT.md). Agent-specific repository instructions are in [AGENTS.md](AGENTS.md).
+For development architecture and maintenance notes, see [CONTEXT.md](CONTEXT.md).
