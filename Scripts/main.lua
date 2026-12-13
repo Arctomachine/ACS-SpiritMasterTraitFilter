@@ -920,8 +920,16 @@ function mod:OnInit()
     logInfo("Loaded Lua-only trait filter. Waiting for the Spirit Master Hall.")
 end
 
-function mod:OnWindowEvent(evt, thing, objects)
+function mod:OnWindowEvent(thing, objects)
+    -- With RegisterEvent(eventKind, self.OnWindowEvent, self), ACS invokes
+    -- this as a bound method with (self, thing, objects). Do not include an
+    -- additional event-id parameter here; doing so shifts objects to nil.
+    if not state.firstWindowEventLogged then
+        state.firstWindowEventLogged = true
+        logInfo("WindowEvent callback received its first invocation.")
+    end
     if objects == nil then
+        logWarning("WindowEvent callback received a nil payload.")
         return
     end
 
