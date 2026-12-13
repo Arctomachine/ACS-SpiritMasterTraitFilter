@@ -14,10 +14,11 @@ This version uses ACS's built-in Lua mod loader and FairyGUI. It contains no C# 
 
 ## Install
 
-1. Extract the `SpiritMasterTraitFilter` folder into the game's `Mods` folder.
-2. Activate **Spirit Master Hall Trait Filter** in the in-game Mod Manager.
-3. Restart the game and open the Spirit Master Hall.
-4. Use the **Traits filter** control near the upper-right of the screen.
+1. On the repository page, choose **Code → Download ZIP**.
+2. Extract the ZIP. Rename the extracted top-level folder to `SpiritMasterTraitFilter`.
+3. Move that folder into the game's `Mods` folder. The `Info.json` file should be directly inside `Mods/SpiritMasterTraitFilter`.
+4. Activate **Spirit Master Hall Trait Filter** in the in-game Mod Manager, restart the game, and open the Spirit Master Hall.
+5. Use the **Traits filter** control near the upper-right of the screen.
 
 There is no build script, Visual Studio project, DLL, or separate loader requirement.
 
