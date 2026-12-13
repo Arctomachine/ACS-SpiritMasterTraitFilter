@@ -4,7 +4,7 @@ Lua-only mod for Amazing Cultivation Simulator. It does not need a C# build, DLL
 
 ## Features
 
-- Filter Spirit Master Hall recruits by the nine visible traits: No trait, Withdrawn, Pessimist, Light sleeper, Troubled, Dragon blood, Demon blood, Warrior, and Dark dweller.
+- Filter Spirit Master Hall recruits by the supported visible features: No trait, Withdrawn, Pessimist, Light sleeper, Troubled, Dragon blood, Demon blood, Warrior, and Dark dweller. Only features actually present in the current recruit pool are shown, plus favorited/selected features.
 - AND mode requires every selected trait; OR mode requires at least one.
 - Non-matching recruit cards are hidden. Their original visibility and positions are restored when the hall closes.
 - Traits not present among the current recruits are dimmed, but all traits remain selectable. Availability is informational and does not disable filtering. Favorites are independent of filter selection; starring or unstarring a trait never changes its checkbox.
@@ -32,9 +32,9 @@ SpiritMasterTraitFilter/
 
 ## Compatibility and diagnostics
 
-The mod uses ACS's recurring `OnStep(dt)` callback. It listens for `_Event.WindowEvent` to identify the live recruitment window. The listener is registered as a bound mod method; the callback signature follows the ACS pattern `function Mod:OnWindowEvent(thing, objects)`. Version 0.5 corrected an argument-offset bug in the event handler. Version 0.6 routes trait checkbox and favorite-star clicks through transparent FairyGUI `GGraph` hit targets, matching the event mechanism used by the working mode buttons instead of relying on `GTextField.onClick`. Version 0.7 makes every trait checkbox selectable regardless of current availability; availability only controls dimming, and selected traits are no longer automatically cleared when absent from the current recruit pool.
+The mod uses ACS's recurring `OnStep(dt)` callback. It listens for `_Event.WindowEvent` to identify the live recruitment window. The listener is registered as a bound mod method; the callback signature follows the ACS pattern `function Mod:OnWindowEvent(thing, objects)`. Version 0.5 corrected an argument-offset bug in the event handler. Version 0.6 routes trait checkbox and favorite-star clicks through transparent FairyGUI `GGraph` hit targets, matching the event mechanism used by the working mode buttons instead of relying on `GTextField.onClick`. Version 0.7 makes every trait checkbox selectable regardless of current availability. Version 0.8 reads feature IDs from each candidate NPC's `PropertyMgr.FeatureList` and builds the visible checkbox set from the current recruit pool instead of scanning rendered card text.
 
-The recruitment data still depends on the game's `_shownpclist` field and the FairyGUI list at `UIInfo.m_n355.m_n355`. The UI is based on ACS modding patterns used by community recruitment mods, including [SkillLevelInRecruitment](https://github.com/iguanacore/iguana_acs_functions/blob/main/source/iguana_acs_functions/SkillLevelInRecruitment.cs).
+Recruit data comes from `_shownpclist`, and traits are read directly from each NPC's `PropertyMgr.FeatureList` (`FeatureList[i].Name`), not inferred from card text. The filter checkboxes are populated from the feature IDs found on the current recruit candidates, with favorites and selected filters retained when absent. The FairyGUI cards come from `UIInfo.m_n355.m_n355`. The UI is based on ACS modding patterns used by community recruitment mods, including [SkillLevelInRecruitment](https://github.com/iguanacore/iguana_acs_functions/blob/main/source/iguana_acs_functions/SkillLevelInRecruitment.cs).
 
 The runtime game is not available in this build environment, so this release has not been live-tested. After opening the hall, the log should show:
 
