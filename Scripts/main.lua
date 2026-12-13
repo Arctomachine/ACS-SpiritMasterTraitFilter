@@ -1016,6 +1016,20 @@ local function logFilterResult()
         .. " visible=" .. tostring(visible) .. "/" .. tostring(#state.records))
 end
 
+local function centerButtonLabel(label, text, x, y, w, h, fontSize)
+    -- Avoid relying on FairyGUI's horizontal alignment property in the xLua
+    -- bridge. Size the text object to its measured text width and center the
+    -- object itself inside the button rectangle.
+    local measuredWidth = tonumber(safeGet(label, "textWidth"))
+    if measuredWidth == nil or measuredWidth <= 0 then
+        measuredWidth = #tostring(text or "") * (tonumber(fontSize) or 12) * 0.58
+    end
+    local labelWidth = math.min(w, math.max(1, math.ceil(measuredWidth) + 2))
+    label:SetSize(labelWidth, h)
+    label:SetXY(x + math.floor((w - labelWidth) / 2), y)
+    label.touchable = false
+end
+
 local function addButton(parent, text, x, y, w, h, onClick, active)
     local line = CS.UnityEngine.Color(0.65, 0.53, 0.36, 1)
     local fill
@@ -1033,10 +1047,9 @@ local function addButton(parent, text, x, y, w, h, onClick, active)
         stopUiEventPropagation(context)
         onClick()
     end)
-    local label = addText(parent, text, x + 3, y, w - 6, h, 12,
+    local label = addText(parent, text, x, y, w, h, 12,
         CS.UnityEngine.Color(0.92, 0.88, 0.78, 1), nil)
-    safeSet(label, "align", CS.FairyGUI.AlignType.Center)
-    label.touchable = false
+    centerButtonLabel(label, text, x, y, w, h, 12)
     return graph
 end
 
@@ -1206,7 +1219,7 @@ local function renderTraitRows()
             state.traitScrollLabel.text = "No traits"
         else
             state.traitScrollLabel.text = "Showing " .. tostring(firstIndex) .. "-"
-                .. tostring(lastIndex) .. " of " .. tostring(#traits) .. " · use wheel or arrows"
+                .. tostring(lastIndex) .. " of " .. tostring(#traits) .. " · drag bar or wheel"
         end
     end
     updateTraitScrollbar()
@@ -1247,9 +1260,14 @@ local function refreshPanel()
     local panelWidth = 278
     local rootWidth = tonumber(safeGet(state.root, "width")) or 1280
     local rootHeight = tonumber(safeGet(state.root, "height")) or 720
-    -- Use nearly the full available screen height instead of the former
-    -- 500 px panel / 250 px viewport caps. Keep a small margin around it.
-    local panelHeight = math.max(300, rootHeight - 64)
+
+    -- Fit the viewport to the available trait count, with a 12-row cap.
+    -- This keeps small catalogues compact and avoids a near-full-screen panel.
+    local totalTraitRows = math.max(1, #(state.visibleTraits or {}))
+    local maxRowsForScreen = math.max(1, math.floor((rootHeight - 160) / 25))
+    local visibleRows = math.min(totalTraitRows, 12, maxRowsForScreen)
+    local viewportHeight = visibleRows * 25
+    local panelHeight = 126 + viewportHeight
     local x = math.max(12, rootWidth - panelWidth - 22)
     local y = math.max(12, math.floor((rootHeight - panelHeight) / 2))
 
@@ -1283,20 +1301,12 @@ local function refreshPanel()
         refreshPanel()
     end, state.mode == "OR")
 
-    local scrollLabel = addText(panel, "", 13, 61, 202, 18, 9,
+    local scrollLabel = addText(panel, "", 13, 61, 252, 18, 9,
         CS.UnityEngine.Color(0.66, 0.63, 0.57, 1), nil)
     state.traitScrollLabel = scrollLabel
 
-    addButton(panel, "▲", 219, 59, 24, 20, function()
-        scrollTraitRows(-4)
-    end, false)
-    addButton(panel, "▼", 247, 59, 24, 20, function()
-        scrollTraitRows(4)
-    end, false)
-
-    -- Keep a bounded page of entries on screen. Mouse-wheel and arrow controls
-    -- move through the full set without allowing the rows to spill over the UI.
-    local viewportHeight = math.max(120, panelHeight - 156)
+    -- Keep a bounded page of entries on screen. Dragging the scrollbar or
+    -- using the mouse wheel moves through the complete trait catalogue.
     local viewport = CS.FairyGUI.GComponent()
     viewport.name = "SpiritMasterTraitFilter.TraitViewport"
     viewport:SetSize(252, viewportHeight)
@@ -1309,10 +1319,10 @@ local function refreshPanel()
     end)
     panel:AddChild(viewport)
     state.traitViewport = viewport
-    state.traitVisibleRows = math.max(1, math.floor(viewportHeight / 25))
+    state.traitVisibleRows = visibleRows
 
-    -- Narrow custom scrollbar: its thumb reflects the visible range, and
-    -- clicking above/below it pages the list. Wheel and arrow controls remain.
+    -- Narrow custom scrollbar: its thumb reflects the visible range. The
+    -- thumb is draggable; clicking the track jumps to the clicked position.
     local scrollTrack = CS.FairyGUI.GGraph()
     scrollTrack:DrawRect(6, viewportHeight, 0,
         CS.UnityEngine.Color(0.28, 0.25, 0.21, 1),
@@ -1407,7 +1417,7 @@ local function refreshPanel()
             logWarning("Could not attach the trait-list mouse-wheel handler.")
         end
     else
-        logWarning("Trait-list viewport has no mouse-wheel event listener; use the arrow controls.")
+        logWarning("Trait-list viewport has no mouse-wheel event listener; use the scrollbar.")
     end
 
     renderTraitRows()
@@ -1470,8 +1480,10 @@ local function ensureFilterButton()
         end
     end)
 
-    local label = addText(state.root, "Traits filter  ▾", x + 4, y, buttonWidth - 8,
+    local buttonText = "Traits filter  ▾"
+    local label = addText(state.root, buttonText, x, y, buttonWidth,
         buttonHeight, 13, CS.UnityEngine.Color(0.94, 0.89, 0.80, 1), nil)
+    centerButtonLabel(label, buttonText, x, y, buttonWidth, buttonHeight, 13)
     state.filterButton = background
     state.filterButtonLabel = label
 end
