@@ -885,10 +885,22 @@ local function addText(parent, content, x, y, w, h, size, color, onClick)
     return text
 end
 
+local function stopUiEventPropagation(context)
+    if context == nil then return end
+    local ok, err = pcall(function()
+        context:StopPropagation()
+    end)
+    if not ok and not state.stopPropagationWarningLogged then
+        state.stopPropagationWarningLogged = true
+        logWarning("Could not stop FairyGUI click propagation: " .. tostring(err))
+    end
+end
+
 local function addClickTarget(parent, x, y, w, h, onClick)
     -- GTextField.onClick does not reliably receive pointer input in this
     -- FairyGUI setup. Use a transparent GGraph hit target, like the working
-    -- AND/OR controls, layered above the text.
+    -- AND/OR controls, layered above the text. Stop bubbling so the same click
+    -- cannot activate parent Hall/window handlers after this control handles it.
     local graph = CS.FairyGUI.GGraph()
     local transparentLine = CS.UnityEngine.Color(0, 0, 0, 0)
     local transparentFill = CS.UnityEngine.Color(0, 0, 0, 0.01)
@@ -896,6 +908,7 @@ local function addClickTarget(parent, x, y, w, h, onClick)
     graph:SetXY(x, y)
     graph.touchable = true
     graph.onClick:Add(function(context)
+        stopUiEventPropagation(context)
         onClick()
     end)
     parent:AddChild(graph)
@@ -935,6 +948,7 @@ local function addButton(parent, text, x, y, w, h, onClick, active)
     graph.touchable = true
     parent:AddChild(graph)
     graph.onClick:Add(function(context)
+        stopUiEventPropagation(context)
         onClick()
     end)
     local label = addText(parent, text, x + 3, y, w - 6, h, 12,
@@ -1186,6 +1200,7 @@ local function ensureFilterButton()
     background.touchable = true
     state.root:AddChild(background)
     background.onClick:Add(function(context)
+        stopUiEventPropagation(context)
         state.panelOpen = not state.panelOpen
         if state.panelOpen then
             refreshPanel()
