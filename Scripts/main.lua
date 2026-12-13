@@ -98,6 +98,8 @@ local function normalizeLabel(value)
     return text
 end
 
+local saveFavorites
+
 local function isTraitFavorite(trait)
     if trait == nil then return false end
     if state.favorites[trait.id] == true then return true end
@@ -636,7 +638,7 @@ local function favoriteFilePath()
     return state.favoritesPath
 end
 
-local function saveFavorites()
+saveFavorites = function()
     local ids = {}
     for traitId, isFavorite in pairs(state.favorites) do
         if isFavorite then
