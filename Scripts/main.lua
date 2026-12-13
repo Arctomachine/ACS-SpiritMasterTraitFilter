@@ -111,15 +111,6 @@ local function safeCall(object, method, argument)
     return ok, result
 end
 
-local function normalizeLabel(value)
-    local text = tostring(value or ""):lower()
-    text = text:gsub("[^%w]+", " ")
-    text = text:gsub("%s+", " ")
-    text = text:gsub("^%s+", "")
-    text = text:gsub("%s+$", "")
-    return text
-end
-
 local function isTrueValue(value)
     if value == true then return true end
     local text = tostring(value or ""):lower()
@@ -1243,7 +1234,7 @@ local function renderTraitRows()
             local nativeButtonOk = pcall(function()
                 checkboxButton = CS.FairyGUI.GButton()
                 checkboxButton.mode = CS.FairyGUI.ButtonMode.Check
-                checkboxButton.changeStateOnClick = false
+                checkboxButton.changeStateOnClick = true
                 checkboxButton.selected = selected
                 checkboxButton:SetSize(18, 18)
                 checkboxButton:SetXY(0, rowY + 2)
@@ -1614,7 +1605,7 @@ local function updateHall()
         state.wnd = wnd
         if not state.windowLogged then
             state.windowLogged = true
-            logInfo("Spirit Master Hall detected; preparing the filter control.")
+            logInfo("Spirit Master Hall detected; preparing the filter panel.")
         end
         state.root = CS.FairyGUI.GRoot.inst
         state.records = {}
