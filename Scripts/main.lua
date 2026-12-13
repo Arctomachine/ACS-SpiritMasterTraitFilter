@@ -29,6 +29,7 @@ local state = {
     filterButton = nil,
     filterButtonLabel = nil,
     panel = nil,
+    rowControls = {},
     nextScan = 0,
     lastError = nil,
     favoritesPath = nil,
@@ -965,18 +966,45 @@ local function destroyPanel()
     state.panelOpen = false
 end
 
+local function updateTraitRowVisual(traitId)
+    local id = tostring(traitId)
+    local controls = state.rowControls[id]
+    if controls == nil then
+        return false
+    end
+
+    local selected = state.selected[id] == true
+    local favorite = isTraitFavorite({ id = id, label = controls.label })
+    local checkText = (selected and "[x] " or "[ ] ") .. controls.label
+    local starText = favorite and "★" or "☆"
+    local starColor = favorite and CS.UnityEngine.Color(0.98, 0.78, 0.25, 1)
+        or CS.UnityEngine.Color(0.58, 0.55, 0.49, 1)
+
+    local checkOk = safeSet(controls.checkLabel, "text", checkText)
+    local starTextOk = safeSet(controls.starLabel, "text", starText)
+    local starColorOk = safeSet(controls.starLabel, "color", starColor)
+    return checkOk and starTextOk and starColorOk
+end
+
+local function refreshTraitRowVisuals()
+    for traitId, _ in pairs(state.rowControls) do
+        updateTraitRowVisual(traitId)
+    end
+end
+
 local function makeTraitSelectionHandler(traitId)
-    -- Bind the row ID in this handler's own scope. This avoids callbacks
-    -- accidentally depending on the generic-for loop's control variables.
+    -- Bind the row ID in this handler's own scope. Update the existing label
+    -- directly; do not destroy/rebuild the panel while FairyGUI dispatches click.
     local id = tostring(traitId)
     return function()
         logFirstControlClick("checkbox", id)
         local selected = not (state.selected[id] == true)
         state.selected[id] = selected and true or nil
-        logInfo("Trait checkbox toggled: id=" .. id .. " selected=" .. tostring(selected))
+        local visualUpdated = updateTraitRowVisual(id)
+        logInfo("Trait checkbox toggled: id=" .. id .. " selected=" .. tostring(selected)
+            .. " visualUpdated=" .. tostring(visualUpdated))
         applyFilter()
         logFilterResult()
-        refreshPanel()
     end
 end
 
@@ -986,10 +1014,10 @@ local function makeTraitFavoriteHandler(traitId, traitLabel)
     return function()
         logFirstControlClick("favorite", id)
         local favorite, saved = setTraitFavorite({ id = id, label = label })
+        local visualUpdated = updateTraitRowVisual(id)
         logInfo("Trait favorite toggled: id=" .. id .. " favorite=" .. tostring(favorite)
-            .. " saved=" .. tostring(saved))
+            .. " saved=" .. tostring(saved) .. " visualUpdated=" .. tostring(visualUpdated))
         applyFilter()
-        refreshPanel()
     end
 end
 
@@ -1026,11 +1054,19 @@ local function renderTraitRows()
             labelColor = CS.UnityEngine.Color(0.43, 0.41, 0.38, 1)
         end
 
-        addText(viewport, checkText .. traitLabel, 2, rowY, 216, 23, 12, labelColor, nil)
+        local checkLabel = addText(viewport, checkText .. traitLabel,
+            2, rowY, 216, 23, 12, labelColor, nil)
 
         local starColor = favorite and CS.UnityEngine.Color(0.98, 0.78, 0.25, 1)
             or CS.UnityEngine.Color(0.58, 0.55, 0.49, 1)
-        addText(viewport, favorite and "★" or "☆", 222, rowY, 24, 23, 15, starColor, nil)
+        local starLabel = addText(viewport, favorite and "★" or "☆",
+            222, rowY, 24, 23, 15, starColor, nil)
+
+        state.rowControls[traitId] = {
+            checkLabel = checkLabel,
+            starLabel = starLabel,
+            label = traitLabel
+        }
 
         addClickTarget(viewport, 0, rowY, 218, 23,
             makeTraitSelectionHandler(traitId))
@@ -1065,6 +1101,7 @@ local function refreshPanel()
     state.panel = nil
     state.traitViewport = nil
     state.traitScrollLabel = nil
+    state.rowControls = {}
 
     local panelWidth = 278
     local rootWidth = tonumber(safeGet(state.root, "width")) or 1280
@@ -1169,8 +1206,8 @@ local function refreshPanel()
     addButton(panel, "Clear", 145, footerY, 55, 25, function()
         state.selected = {}
         state.traitScrollIndex = 0
+        refreshTraitRowVisuals()
         applyFilter()
-        refreshPanel()
     end, false)
     addButton(panel, "Close", 207, footerY, 58, 25, function()
         destroyPanel()
