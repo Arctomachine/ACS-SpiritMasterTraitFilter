@@ -1,6 +1,6 @@
 # Spirit Master Hall Trait Filter — Lua build
 
-This is a Lua-only mod for Amazing Cultivation Simulator. It does not need a C# build, DLL, or ModLoaderLite dependency.
+Lua-only mod for Amazing Cultivation Simulator. It does not need a C# build, DLL, or ModLoaderLite dependency.
 
 ## Features
 
@@ -32,14 +32,15 @@ SpiritMasterTraitFilter/
 
 ## Compatibility and diagnostics
 
-The mod uses ACS's recurring `OnStep(dt)` callback. It detects the recruitment window from ACS's `_Event.WindowEvent` notification and the live window object's runtime name, rather than assuming a fixed `CS` namespace for `Wnd_ZhaoLanWindow`. This avoids the namespace/type-lookup failure observed on some game builds. Private access is attempted only after the actual recruitment-window instance is received.
+The mod uses ACS's recurring `OnStep(dt)` callback. It listens for `_Event.WindowEvent` to identify the live recruitment window. The listener is registered as a bound mod method; the callback signature follows the ACS pattern `function Mod:OnWindowEvent(thing, objects)`. Version 0.5 corrects an argument-offset bug in the previous release that prevented the handler from reading the window payload.
 
-The recruitment data still depends on the game's `_shownpclist` field and the FairyGUI list at `UIInfo.m_n355.m_n355`. The UI is based on the ACS modding patterns used by the community recruitment mods, including [SkillLevelInRecruitment](https://github.com/iguanacore/iguana_acs_functions/blob/main/source/iguana_acs_functions/SkillLevelInRecruitment.cs).
+The recruitment data still depends on the game's `_shownpclist` field and the FairyGUI list at `UIInfo.m_n355.m_n355`. The UI is based on ACS modding patterns used by community recruitment mods, including [SkillLevelInRecruitment](https://github.com/iguanacore/iguana_acs_functions/blob/main/source/iguana_acs_functions/SkillLevelInRecruitment.cs).
 
-The runtime game is not available in this build environment, so this release has not been live-tested. After opening the hall, the game log should show:
+The runtime game is not available in this build environment, so this release has not been live-tested. After opening the hall, the log should show:
 
 - `Registered ACS WindowEvent listener.`
+- `WindowEvent callback received its first invocation.`
 - `Detected Spirit Master Hall through WindowEvent`
 - `Spirit Master Hall detected; preparing the filter control.`
 
-If the specific window name differs in your game build, the mod logs a sample of other WindowEvent names. Send the log lines containing `[SpiritMasterTraitFilter]` so the target can be adjusted. If the button appears but trait matching is wrong, press F9 and provide the generated debug file.
+If the hall's window class is named differently on your game build, the mod logs up to twelve other window names. If the callback is still not reached, the log will distinguish that from a name mismatch. If the button appears but trait matching is wrong, press F9 and provide the generated debug file.
