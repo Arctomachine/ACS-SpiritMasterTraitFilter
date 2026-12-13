@@ -7,7 +7,8 @@
 - **Game:** Amazing Cultivation Simulator (ACS), game version metadata currently targets 1.177.
 - **Current mod version:** 1.06.
 - **Mod name:** `SpiritMasterTraitFilter`.
-- **Display name:** Spirit Master Hall Trait Filter.
+- **Author:** Carryonnaire.
+- **Display name:** Spirit Master Hall Trait Filter / 灵官殿特质筛选.
 - **Implementation:** Lua-only, using the game's xLua/FairyGUI environment. No C# project, DLL, Harmony dependency, or ModLoaderLite dependency is required.
 - **Repository:** `Arctomachine/ACS-SpiritMasterTraitFilter`.
 - **Entry point:** `Scripts/main.lua`.
