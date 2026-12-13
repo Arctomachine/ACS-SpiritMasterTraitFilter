@@ -2,7 +2,7 @@
   "Name": "SpiritMasterTraitFilter",
   "DisplayName": "Spirit Master Hall Trait Filter",
   "GameVersion": 1.177,
-  "Version": 0.9,
+  "Version": 0.91,
   "Desc": "Filter Spirit Master Hall recruits by traits using AND/OR matching. Includes favorites for rare traits.",
   "Author": "OpenAI",
   "Tags": ["Function", "Usability"],
