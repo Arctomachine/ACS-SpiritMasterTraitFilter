@@ -7,10 +7,10 @@ Lua-only mod for Amazing Cultivation Simulator. It does not need a C# build, DLL
 - Filter recruits by normal features actually present in the current recruit pool. The filter options and their display names are read from `NpcMgr.FeatureMgr:GetMapFeatureDefs()` and each recruit's `Npc.FeatureList` (with `PropertyMgr.FeatureList` as a fallback); there is no built-in fixed feature catalogue.
 - AND mode requires every selected trait; OR mode requires at least one.
 - Non-matching recruit cards are hidden. Their original visibility and positions are restored when the hall closes.
-- Traits not present among the current recruits are dimmed, but all traits remain selectable. Availability is informational and does not disable filtering. Favorites are independent of filter selection; starring or unstarring a trait never changes its checkbox.
+- Features not present among current recruits are omitted unless selected or favorited, in which case they remain visible and selectable. Favorites are independent of filter selection; starring or unstarring a feature never changes its checkbox.
 - Dragon blood and Demon blood are favorited on first launch.
 - Favorites are stored in `Application.persistentDataPath/SpiritMasterTraitFilter.favorites`, outside the mod folder.
-- Press **F9** while the hall is open to write a card-text diagnostic file to `Application.persistentDataPath/SpiritMasterTraitFilter-debug.txt`.
+- Press **F9** while the hall is open to write an NPC feature-ID diagnostic file to `Application.persistentDataPath/SpiritMasterTraitFilter-debug.txt`.
 
 ## Install
 
