@@ -5,6 +5,7 @@
 ## Project identity
 
 - **Game:** Amazing Cultivation Simulator (ACS), game version metadata currently targets 1.177.
+- **Current mod version:** 1.05.
 - **Mod name:** `SpiritMasterTraitFilter`.
 - **Display name:** Spirit Master Hall Trait Filter.
 - **Implementation:** Lua-only, using the game's xLua/FairyGUI environment. No C# project, DLL, Harmony dependency, or ModLoaderLite dependency is required.
@@ -121,6 +122,22 @@ Owns ACS hook registration, state transitions when the Hall appears/disappears, 
 - When the Hall is detected, reset per-window scan state, obtain `CS.FairyGUI.GRoot.inst`, and wait until the recruit list is synchronized before drawing the initial panel.
 - The first scan is throttled through `state.nextScan`; scan interval is 0.40 seconds.
 - `OnExit` saves panel preference and cleans up the panel/recruit list.
+
+## State model
+
+The shared state is created in `core.lua` and is scoped to the current Lua environment/session.
+
+- `state.wnd` and `state.eventWnd`: active Spirit Master Hall window and the instance last supplied by `WindowEvent`.
+- `state.list`: the Hall's FairyGUI virtual recruit `GList`.
+- `state.sourceNpcs`: unfiltered source snapshot from `_shownpclist`; `state.lastAppliedNpcs`: last filtered sequence written to the game.
+- `state.records`: one entry per source recruit: `{ npc, npcId, traits, featureNames, featureRead }`. `traits` is a set-like table keyed by feature ID.
+- `state.available`: feature IDs present in the current source batch. It controls the "available first" ordering, not which catalogue entries are selectable.
+- `state.selected`: filter selection map (`featureId = true`). `state.favorites` is a separate favorite map and must not be used as filter selection.
+- `state.featureRegistry` and `state.hiddenFeatureIds`: discovered feature definitions and `HideInUI` IDs.
+- `state.visibleTraits`: current presentation order, including the `__no_trait__` item and optionally the presentation-only `__unavailable_separator__` item.
+- `state.mode`: `AND` or `OR`; visible labels are ALL and ANY.
+- `state.panelOpen`: saved preference. `state.panelX`/`state.panelY` retain the panel position only for the current session.
+- The other state fields track scan throttling, UI component references, scroll position/drag state, diagnostics, and deferred restoration. Keep those fields session-local; only favorites and the open/closed preference are currently persisted.
 
 ## Shared state and contracts
 
