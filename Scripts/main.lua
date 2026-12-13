@@ -10,6 +10,10 @@ end
 
 local NO_TRAIT = { id = "__no_trait__", label = "No trait" }
 
+-- Exclude feature IDs that are not presented as recruit-card traits.
+-- NoHair appears in NPC.FeatureList but is not shown on the Hall recruit cards.
+local CARD_FILTER_EXCLUDED_FEATURES = { NoHair = true }
+
 
 local state = {
     wnd = nil,
@@ -41,7 +45,9 @@ local state = {
     visibleTraits = { NO_TRAIT },
     featureScanLogged = false,
     featureRegistry = {},
+    hiddenFeatureIds = {},
     featureRegistryLoaded = false,
+    restoreCountPending = false,
     lastSyncStatus = nil,
     sourceNpcs = nil,
     lastAppliedNpcs = nil,
@@ -106,6 +112,12 @@ local function normalizeLabel(value)
     return text
 end
 
+local function isTrueValue(value)
+    if value == true then return true end
+    local text = tostring(value or ""):lower()
+    return text == "true" or text == "1"
+end
+
 local saveFavorites
 
 local function isTraitFavorite(trait)
@@ -148,22 +160,30 @@ local function loadFeatureRegistry()
     end)
 
     local registry = {}
+    local hiddenFeatureIds = {}
     local hiddenInUiCount = 0
     local unnamedCount = 0
+    local excludedCount = 0
     local function addDefinition(key, definition)
         if key == nil or definition == nil then return end
         local id = tostring(key)
-        local featureType = safeGet(definition, "Type")
-        if normalType ~= nil and featureType ~= normalType then
+
+        -- Record hidden definitions regardless of feature type. A recruit can
+        -- contain non-normal/internal entries that are not shown on its card.
+        local hideInUi = safeGet(definition, "HideInUI")
+        if isTrueValue(hideInUi) then
+            hiddenFeatureIds[id] = true
+            hiddenInUiCount = hiddenInUiCount + 1
             return
         end
 
-        -- The game keeps hidden/internal features in FeatureList too. They are
-        -- not presented as recruit-card traits, so they must not be filter keys
-        -- and must not prevent a recruit from matching "No trait".
-        local hideInUi = safeGet(definition, "HideInUI")
-        if hideInUi == true or tonumber(hideInUi) == 1 then
-            hiddenInUiCount = hiddenInUiCount + 1
+        if CARD_FILTER_EXCLUDED_FEATURES[id] then
+            excludedCount = excludedCount + 1
+            return
+        end
+
+        local featureType = safeGet(definition, "Type")
+        if normalType ~= nil and featureType ~= normalType then
             return
         end
 
@@ -199,11 +219,13 @@ local function loadFeatureRegistry()
     end
 
     state.featureRegistry = registry
+    state.hiddenFeatureIds = hiddenFeatureIds
     state.featureRegistryLoaded = true
     local count = 0
     for _ in pairs(registry) do count = count + 1 end
-    logInfo("Loaded " .. tostring(count) .. " card-visible normal feature definitions from NpcMgr.FeatureMgr; "
-        .. tostring(hiddenInUiCount) .. " hidden and " .. tostring(unnamedCount) .. " unnamed definitions skipped.")
+    logInfo("Loaded " .. tostring(count) .. " normal card-filter traits from NpcMgr.FeatureMgr; "
+        .. tostring(hiddenInUiCount) .. " hidden, " .. tostring(excludedCount)
+        .. " explicitly excluded and " .. tostring(unnamedCount) .. " unnamed definitions skipped.")
     return true
 end
 
@@ -267,25 +289,31 @@ local function detectTraits(npc)
         if rawName ~= nil then
             local featureId = tostring(rawName)
             featureNames[#featureNames + 1] = featureId
-            local option = state.featureRegistry[featureId]
 
-            -- If the registry is not available yet, retain the discovered
-            -- ID as a temporary fallback label rather than guessing.
-            if option == nil and not state.featureRegistryLoaded then
-                option = { id = featureId, label = featureId }
-                state.featureRegistry[featureId] = option
-            end
-
-            if option ~= nil then
-                found[featureId] = true
+            local excluded = CARD_FILTER_EXCLUDED_FEATURES[featureId] == true
+            local hidden = state.hiddenFeatureIds[featureId] == true
+            if not excluded and not hidden then
+                -- Any non-hidden feature means this recruit is not traitless,
+                -- even when its definition is missing or is not a selectable
+                -- normal feature. Only registry-backed IDs become checkboxes.
                 hasVisibleFeature = true
+                local option = state.featureRegistry[featureId]
+
+                -- If the registry is not available yet, retain the discovered
+                -- ID as a temporary fallback label rather than guessing.
+                if option == nil and not state.featureRegistryLoaded then
+                    option = { id = featureId, label = featureId }
+                    state.featureRegistry[featureId] = option
+                end
+
+                if option ~= nil then
+                    found[featureId] = true
+                end
             end
         end
     end
 
-    -- A recruit is "No trait" when none of its readable features are eligible
-    -- for display on the recruit cards. Hidden/internal FeatureList entries do
-    -- not count as visible traits.
+    -- "No trait" means no non-hidden, non-excluded FeatureList entries.
     if not hasVisibleFeature then
         found[NO_TRAIT.id] = true
     end
@@ -534,6 +562,28 @@ local function syncCandidates(wnd)
         logSyncStatus("recruit GList.numItems is unavailable")
         return false
     end
+    if state.restoreCountPending then
+        -- The Hall was previously hidden while its virtual list still had the
+        -- filtered logical count. Repair that count only after the Hall is
+        -- shown again, never against a closing ScrollPane.
+        if itemCount ~= #npcs then
+            local repaired, repairError = pcall(function()
+                list.numItems = #npcs
+            end)
+            if not repaired then
+                logSyncStatus("deferred virtual-list restore failed: " .. tostring(repairError))
+                return false
+            end
+            itemCount = tonumber(safeGet(list, "numItems"))
+        end
+        if itemCount == #npcs then
+            state.restoreCountPending = false
+        else
+            logSyncStatus("deferred virtual-list restore did not reach source count")
+            return false
+        end
+    end
+
     if itemCount ~= #npcs then
         logSyncStatus("GList.numItems=" .. tostring(itemCount)
             .. ", _shownpclist.Count/read=" .. tostring(#npcs))
@@ -724,10 +774,17 @@ local function restoreCards()
     -- virtual-list refresh against a disposed FairyGUI ScrollPane.
     if state.wnd ~= nil and state.sourceNpcs ~= nil then
         if state.eventShowing and state.eventWnd == state.wnd then
+            local restored = false
             pcall(function()
-                refreshVirtualRecruitList(state.wnd, state.sourceNpcs)
+                local ok = refreshVirtualRecruitList(state.wnd, state.sourceNpcs)
+                restored = ok == true
             end)
+            state.restoreCountPending = not restored
         else
+            -- Restore only the backing NPC collection after WindowEvent says
+            -- the Hall is hidden. Do not touch GList.numItems here: its
+            -- RefreshVirtualList path reads the ScrollPane while it is being
+            -- torn down and can raise a FairyGUI null-reference.
             local npcList = safeGet(state.wnd, "_shownpclist")
             if npcList ~= nil then
                 pcall(function() npcList:Clear() end)
@@ -736,10 +793,7 @@ local function restoreCards()
                     pcall(function() npcList:Add(npc) end)
                 end
             end
-            local uiList = getRecruitList(state.wnd)
-            if uiList ~= nil then
-                pcall(function() uiList.numItems = #state.sourceNpcs end)
-            end
+            state.restoreCountPending = true
         end
     end
     state.records = {}
@@ -1028,16 +1082,22 @@ local function refreshPanel()
         scrollTraitRows(4)
     end, false)
 
-    local viewportHeight = math.max(120, panelHeight - 150)
+    -- Keep a bounded page of entries on screen. Mouse-wheel and arrow controls
+    -- move through the full set without allowing the rows to spill over the UI.
+    local viewportHeight = math.max(120, math.min(250, panelHeight - 220))
     local viewport = CS.FairyGUI.GComponent()
     viewport.name = "SpiritMasterTraitFilter.TraitViewport"
     viewport:SetSize(252, viewportHeight)
     viewport:SetXY(12, 84)
     viewport.opaque = true
     viewport.touchable = true
+    pcall(function()
+        xlua.private_accessible(CS.FairyGUI.GComponent)
+        viewport:SetupOverflow(CS.FairyGUI.OverflowType.Hidden)
+    end)
     panel:AddChild(viewport)
     state.traitViewport = viewport
-    state.traitVisibleRows = math.max(1, math.floor(viewportHeight / 25))
+    state.traitVisibleRows = math.max(1, math.min(10, math.floor(viewportHeight / 25)))
 
     -- Attach to the viewport's display container so mouse-wheel events bubble
     -- from the trait rows without needing a separately constructed ScrollPane.
