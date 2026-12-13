@@ -25,6 +25,7 @@ local state = {
     favorites = {},
     mode = "AND",
     panelOpen = false,
+    panelAutoOpenPending = false,
     root = nil,
     filterButton = nil,
     filterButtonLabel = nil,
@@ -1089,7 +1090,7 @@ local function updateTraitScrollbar()
     local maxFirst = math.max(0, total - visibleRows)
     if maxFirst == 0 then
         thumb:SetSize(6, trackHeight)
-        thumb:SetXY(0, 0)
+        thumb:SetXY(266, 84)
         thumb.visible = false
         track.visible = false
         return
@@ -1101,7 +1102,7 @@ local function updateTraitScrollbar()
     local thumbY = maxFirst > 0
         and math.floor(thumbTravel * (state.traitScrollIndex or 0) / maxFirst) or 0
     thumb:SetSize(6, thumbHeight)
-    thumb:SetXY(0, thumbY)
+    thumb:SetXY(266, 84 + thumbY)
     thumb.visible = true
     track.visible = true
 end
@@ -1243,12 +1244,12 @@ local function refreshPanel()
     addText(panel, "Match selected traits:", 13, 35, 122, 22, 12,
         CS.UnityEngine.Color(0.82, 0.79, 0.72, 1), nil)
 
-    addButton(panel, "AND", 146, 34, 52, 23, function()
+    addButton(panel, "ALL", 146, 34, 52, 23, function()
         state.mode = "AND"
         applyFilter()
         refreshPanel()
     end, state.mode == "AND")
-    addButton(panel, "OR", 204, 34, 52, 23, function()
+    addButton(panel, "ANY", 204, 34, 52, 23, function()
         state.mode = "OR"
         applyFilter()
         refreshPanel()
@@ -1447,6 +1448,7 @@ local function leaveHall()
     state.wnd = nil
     state.eventWnd = nil
     state.eventShowing = false
+    state.panelAutoOpenPending = false
     state.root = nil
 end
 
@@ -1484,6 +1486,7 @@ local function updateHall()
         state.mode = "AND"
         state.nextScan = 0
         state.panelOpen = false
+        state.panelAutoOpenPending = true
     end
 
     if state.root == nil then
@@ -1512,7 +1515,16 @@ local function updateHall()
     if syncCandidates(wnd) then
         local availabilityChanged = recalculateAvailability()
         applyFilter()
-        if state.panelOpen and availabilityChanged then
+        if state.panelAutoOpenPending then
+            -- Open once the first candidate scan has populated the available
+            -- and unavailable trait groups, so the first render is complete.
+            state.panelAutoOpenPending = false
+            state.panelOpen = true
+            if state.filterButtonLabel ~= nil then
+                state.filterButtonLabel.text = "Traits filter  ▴"
+            end
+            refreshPanel()
+        elseif state.panelOpen and availabilityChanged then
             refreshPanel()
         end
     end
