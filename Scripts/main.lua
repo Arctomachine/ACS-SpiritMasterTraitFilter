@@ -24,12 +24,13 @@ local state = {
     selected = {},
     favorites = {},
     mode = "AND",
-    panelOpen = false,
-    panelAutoOpenPending = false,
+    panelOpen = true,
+    panelNeedsInitialRender = false,
     root = nil,
-    filterButton = nil,
-    filterButtonLabel = nil,
     panel = nil,
+    panelBody = nil,
+    panelExpandedHeight = 0,
+    settingsPath = nil,
     rowControls = {},
     nextScan = 0,
     lastError = nil,
@@ -128,24 +129,13 @@ end
 local saveFavorites
 
 local function isTraitFavorite(trait)
-    if trait == nil then return false end
-    if state.favorites[trait.id] == true then return true end
-
-    -- Migrate the two default favorites created by versions 0.1–0.8.
-    -- The saved keys were fixed IDs; the current UI uses game feature IDs.
-    local label = normalizeLabel(trait.label)
-    if label == "dragon blood" and state.favorites.dragon_blood then return true end
-    if label == "demon blood" and state.favorites.demon_blood then return true end
-    return false
+    return trait ~= nil and state.favorites[trait.id] == true
 end
 
 local function setTraitFavorite(trait)
     if trait == nil then return false, false end
     if isTraitFavorite(trait) then
         state.favorites[trait.id] = nil
-        local label = normalizeLabel(trait.label)
-        if label == "dragon blood" then state.favorites.dragon_blood = nil end
-        if label == "demon blood" then state.favorites.demon_blood = nil end
     else
         state.favorites[trait.id] = true
     end
@@ -876,6 +866,49 @@ local function favoriteFilePath()
     return state.favoritesPath
 end
 
+local function settingsFilePath()
+    if state.settingsPath ~= nil then
+        return state.settingsPath
+    end
+    local rootPath = CS.UnityEngine.Application.persistentDataPath
+    state.settingsPath = CS.System.IO.Path.Combine(rootPath, "SpiritMasterTraitFilter.settings")
+    return state.settingsPath
+end
+
+local function savePanelState()
+    local value = state.panelOpen and "open" or "closed"
+    local ok, err = pcall(function()
+        CS.System.IO.File.WriteAllText(settingsFilePath(), value)
+    end)
+    if not ok then
+        logWarning("Could not save filter-panel state: " .. tostring(err))
+    end
+    return ok
+end
+
+local function loadPanelState()
+    -- Preserve the previous default (expanded) only when no setting has ever
+    -- been saved. Thereafter the last user choice wins on every Hall opening.
+    state.panelOpen = true
+    local loaded = false
+    pcall(function()
+        local path = settingsFilePath()
+        if CS.System.IO.File.Exists(path) then
+            local value = tostring(CS.System.IO.File.ReadAllText(path) or "")
+                :lower():gsub("%s+", "")
+            if value == "closed" or value == "false" or value == "0" then
+                state.panelOpen = false
+            elseif value == "open" or value == "true" or value == "1" then
+                state.panelOpen = true
+            end
+            loaded = true
+        end
+    end)
+    if not loaded then
+        savePanelState()
+    end
+end
+
 saveFavorites = function()
     local ids = {}
     for traitId, isFavorite in pairs(state.favorites) do
@@ -894,6 +927,7 @@ saveFavorites = function()
 end
 
 local function loadFavorites()
+    state.favorites = {}
     local loaded = false
     pcall(function()
         local path = favoriteFilePath()
@@ -908,10 +942,17 @@ local function loadFavorites()
         end
     end)
 
-    if not loaded then
-        state.favorites.dragon_blood = true
-        state.favorites.demon_blood = true
+    -- Earlier builds silently seeded these two legacy keys as defaults.
+    -- Remove only those keys; explicit favorites stored under real feature IDs remain.
+    local hadLegacyDefaults = state.favorites.dragon_blood == true
+        or state.favorites.demon_blood == true
+    state.favorites.dragon_blood = nil
+    state.favorites.demon_blood = nil
+    if hadLegacyDefaults then
         saveFavorites()
+    elseif not loaded then
+        -- Do not seed any favorites on a clean installation.
+        state.favorites = {}
     end
 end
 
@@ -1054,11 +1095,15 @@ end
 local function destroyPanel()
     removeFromRoot(state.panel)
     state.panel = nil
+    state.panelBody = nil
+    state.panelExpandedHeight = 0
     state.traitViewport = nil
     state.traitScrollLabel = nil
+    state.traitScrollTrack = nil
+    state.traitScrollThumb = nil
     state.traitScrollDragging = false
     state.traitScrollDragOffset = 0
-    state.panelOpen = false
+    state.rowControls = {}
 end
 
 local function updateTraitRowVisual(traitId)
@@ -1070,15 +1115,18 @@ local function updateTraitRowVisual(traitId)
 
     local selected = state.selected[id] == true
     local favorite = isTraitFavorite({ id = id, label = controls.label })
-    local checkText = (selected and "[x] " or "[ ] ") .. controls.label
     local starText = favorite and "★" or "☆"
     local starColor = favorite and CS.UnityEngine.Color(0.98, 0.78, 0.25, 1)
         or CS.UnityEngine.Color(0.58, 0.55, 0.49, 1)
 
-    local checkOk = safeSet(controls.checkLabel, "text", checkText)
+    local labelOk = safeSet(controls.checkLabel, "text", controls.label)
+    local markOk = safeSet(controls.checkboxMark, "visible", selected)
+    if controls.checkboxButton ~= nil then
+        safeSet(controls.checkboxButton, "selected", selected)
+    end
     local starTextOk = safeSet(controls.starLabel, "text", starText)
     local starColorOk = safeSet(controls.starLabel, "color", starColor)
-    return checkOk and starTextOk and starColorOk
+    return labelOk and markOk and starTextOk and starColorOk
 end
 
 local function refreshTraitRowVisuals()
@@ -1183,7 +1231,6 @@ local function renderTraitRows()
             local selected = state.selected[traitId] == true
             local favorite = isTraitFavorite(trait)
             local available = state.available[traitId] == true
-            local checkText = selected and "[x] " or "[ ] "
             local labelColor
             if available or traitId == NO_TRAIT.id then
                 labelColor = CS.UnityEngine.Color(0.91, 0.88, 0.81, 1)
@@ -1191,8 +1238,52 @@ local function renderTraitRows()
                 labelColor = CS.UnityEngine.Color(0.43, 0.41, 0.38, 1)
             end
 
-            local checkLabel = addText(viewport, checkText .. traitLabel,
-                2, rowY, 216, 23, 12, labelColor, nil)
+            local selectHandler = makeTraitSelectionHandler(traitId)
+            local checkboxButton = nil
+            local nativeButtonOk = pcall(function()
+                checkboxButton = CS.FairyGUI.GButton()
+                checkboxButton.mode = CS.FairyGUI.ButtonMode.Check
+                checkboxButton.changeStateOnClick = false
+                checkboxButton.selected = selected
+                checkboxButton:SetSize(18, 18)
+                checkboxButton:SetXY(0, rowY + 2)
+                checkboxButton.touchable = true
+                viewport:AddChild(checkboxButton)
+                checkboxButton.onClick:Add(function(context)
+                    stopUiEventPropagation(context)
+                    selectHandler()
+                end)
+            end)
+            if not nativeButtonOk then
+                if checkboxButton ~= nil then
+                    pcall(function() checkboxButton.touchable = false end)
+                end
+                checkboxButton = nil
+                addClickTarget(viewport, 0, rowY, 20, 23, selectHandler)
+            end
+
+            -- Draw an actual square checkbox indicator rather than textual [x]/[ ].
+            -- The native FairyGUI check-mode button handles the checkbox input/state;
+            -- these simple graphs provide a visible skin without an external package.
+            local checkboxFrame = CS.FairyGUI.GGraph()
+            checkboxFrame:DrawRect(14, 14, 1,
+                CS.UnityEngine.Color(0.70, 0.62, 0.48, 1),
+                CS.UnityEngine.Color(0.055, 0.05, 0.045, 1))
+            checkboxFrame:SetXY(2, rowY + 4)
+            checkboxFrame.touchable = false
+            viewport:AddChild(checkboxFrame)
+
+            local checkboxMark = CS.FairyGUI.GGraph()
+            checkboxMark:DrawRect(8, 8, 0,
+                CS.UnityEngine.Color(0.87, 0.72, 0.40, 1),
+                CS.UnityEngine.Color(0.87, 0.72, 0.40, 1))
+            checkboxMark:SetXY(5, rowY + 7)
+            checkboxMark.visible = selected
+            checkboxMark.touchable = false
+            viewport:AddChild(checkboxMark)
+
+            local checkLabel = addText(viewport, traitLabel,
+                22, rowY, 194, 23, 12, labelColor, nil)
 
             local starColor = favorite and CS.UnityEngine.Color(0.98, 0.78, 0.25, 1)
                 or CS.UnityEngine.Color(0.58, 0.55, 0.49, 1)
@@ -1201,12 +1292,13 @@ local function renderTraitRows()
 
             state.rowControls[traitId] = {
                 checkLabel = checkLabel,
+                checkboxButton = checkboxButton,
+                checkboxMark = checkboxMark,
                 starLabel = starLabel,
                 label = traitLabel
             }
 
-            addClickTarget(viewport, 0, rowY, 218, 23,
-                makeTraitSelectionHandler(traitId))
+            addClickTarget(viewport, 20, rowY, 198, 23, selectHandler)
             addClickTarget(viewport, 220, rowY, 28, 23,
                 makeTraitFavoriteHandler(traitId, traitLabel))
         end
@@ -1241,11 +1333,14 @@ local function scrollTraitRowsToPercentage(percentage)
 end
 
 local function refreshPanel()
-    if not state.panelOpen or state.root == nil then
+    if state.root == nil then
         return
     end
+
     removeFromRoot(state.panel)
     state.panel = nil
+    state.panelBody = nil
+    state.panelExpandedHeight = 0
     state.traitViewport = nil
     state.traitScrollLabel = nil
     state.rowControls = {}
@@ -1256,55 +1351,66 @@ local function refreshPanel()
     state.traitScrollDragOffset = 0
 
     local panelWidth = 278
+    local headerHeight = 32
     local rootWidth = tonumber(safeGet(state.root, "width")) or 1280
     local rootHeight = tonumber(safeGet(state.root, "height")) or 720
 
-    -- Fit the viewport to the available trait count, with a 12-row cap.
-    -- This keeps small catalogues compact and avoids a near-full-screen panel.
+    -- Fit the list to the current catalogue, with a 12-row maximum.
     local totalTraitRows = math.max(1, #(state.visibleTraits or {}))
     local maxRowsForScreen = math.max(1, math.floor((rootHeight - 160) / 25))
     local visibleRows = math.min(totalTraitRows, 12, maxRowsForScreen)
     local viewportHeight = visibleRows * 25
-    local panelHeight = 126 + viewportHeight
+    local expandedHeight = 126 + viewportHeight
+    local expandedY = math.max(12, math.floor((rootHeight - expandedHeight) / 2))
+    local collapsedY = math.max(42, math.floor(rootHeight * 0.085))
+    local expanded = state.panelOpen == true
+    local panelHeight = expanded and expandedHeight or headerHeight
+    local panelY = expanded and expandedY or collapsedY
     local x = math.max(12, rootWidth - panelWidth - 22)
-    local y = math.max(12, math.floor((rootHeight - panelHeight) / 2))
 
     local panel = CS.FairyGUI.GComponent()
     panel.name = "SpiritMasterTraitFilter.Panel"
     panel:SetSize(panelWidth, panelHeight)
-    panel:SetXY(x, y)
+    panel:SetXY(x, panelY)
     panel.opaque = true
     state.root:AddChild(panel)
     state.panel = panel
+    state.panelExpandedHeight = expandedHeight
+
+    -- The body remains constructed while collapsed, but is hidden. That lets
+    -- the header expand/collapse without destroying controls during a click.
+    local body = CS.FairyGUI.GComponent()
+    body.name = "SpiritMasterTraitFilter.PanelBody"
+    body:SetSize(panelWidth, expandedHeight)
+    body:SetXY(0, 0)
+    body.visible = expanded
+    panel:AddChild(body)
+    state.panelBody = body
 
     local background = CS.FairyGUI.GGraph()
-    background:DrawRect(panelWidth, panelHeight, 1,
+    background:DrawRect(panelWidth, expandedHeight, 1,
         CS.UnityEngine.Color(0.62, 0.49, 0.30, 1),
         CS.UnityEngine.Color(0.075, 0.065, 0.055, 0.97))
-    panel:AddChild(background)
+    body:AddChild(background)
 
-    addText(panel, "Spirit Master Hall — Trait filter", 12, 8, 252, 24, 14,
-        CS.UnityEngine.Color(0.96, 0.87, 0.66, 1), nil)
-    addText(panel, "Match selected traits:", 13, 35, 122, 22, 12,
+    addText(body, "Match selected traits:", 13, 35, 122, 22, 12,
         CS.UnityEngine.Color(0.82, 0.79, 0.72, 1), nil)
 
-    addButton(panel, "ALL", 146, 34, 52, 23, function()
+    addButton(body, "ALL", 146, 34, 52, 23, function()
         state.mode = "AND"
         applyFilter()
         refreshPanel()
     end, state.mode == "AND")
-    addButton(panel, "ANY", 204, 34, 52, 23, function()
+    addButton(body, "ANY", 204, 34, 52, 23, function()
         state.mode = "OR"
         applyFilter()
         refreshPanel()
     end, state.mode == "OR")
 
-    local scrollLabel = addText(panel, "", 13, 61, 252, 18, 9,
+    local scrollLabel = addText(body, "", 13, 61, 252, 18, 9,
         CS.UnityEngine.Color(0.66, 0.63, 0.57, 1), nil)
     state.traitScrollLabel = scrollLabel
 
-    -- Keep a bounded page of entries on screen. Dragging the scrollbar or
-    -- using the mouse wheel moves through the complete trait catalogue.
     local viewport = CS.FairyGUI.GComponent()
     viewport.name = "SpiritMasterTraitFilter.TraitViewport"
     viewport:SetSize(252, viewportHeight)
@@ -1315,19 +1421,17 @@ local function refreshPanel()
         xlua.private_accessible(CS.FairyGUI.GComponent)
         viewport:SetupOverflow(CS.FairyGUI.OverflowType.Hidden)
     end)
-    panel:AddChild(viewport)
+    body:AddChild(viewport)
     state.traitViewport = viewport
     state.traitVisibleRows = visibleRows
 
-    -- Narrow custom scrollbar: its thumb reflects the visible range. The
-    -- thumb is draggable; clicking the track jumps to the clicked position.
     local scrollTrack = CS.FairyGUI.GGraph()
     scrollTrack:DrawRect(6, viewportHeight, 0,
         CS.UnityEngine.Color(0.28, 0.25, 0.21, 1),
         CS.UnityEngine.Color(0.18, 0.16, 0.13, 0.95))
     scrollTrack:SetXY(266, 84)
     scrollTrack.touchable = true
-    panel:AddChild(scrollTrack)
+    body:AddChild(scrollTrack)
     state.traitScrollTrack = scrollTrack
     state.traitScrollTrackHeight = viewportHeight
 
@@ -1337,7 +1441,7 @@ local function refreshPanel()
         CS.UnityEngine.Color(0.62, 0.48, 0.29, 1))
     scrollThumb:SetXY(266, 84)
     scrollThumb.touchable = true
-    panel:AddChild(scrollThumb)
+    body:AddChild(scrollThumb)
     state.traitScrollThumb = scrollThumb
 
     local function moveScrollbarThumb(context)
@@ -1385,19 +1489,16 @@ local function refreshPanel()
     scrollTrack.onClick:Add(function(context)
         stopUiEventPropagation(context)
         local traits = state.visibleTraits or {}
-        local visibleRows = math.max(1, tonumber(state.traitVisibleRows) or 1)
-        local maxFirst = math.max(0, #traits - visibleRows)
+        local visibleRowsNow = math.max(1, tonumber(state.traitVisibleRows) or 1)
+        local maxFirst = math.max(0, #traits - visibleRowsNow)
         if maxFirst > 0 then
-            local panelY = getPanelPointerY(context)
-            if panelY ~= nil then
-                local percentage = (panelY - 84) / math.max(1, viewportHeight)
-                scrollTraitRowsToPercentage(percentage)
+            local panelYNow = getPanelPointerY(context)
+            if panelYNow ~= nil then
+                scrollTraitRowsToPercentage((panelYNow - 84) / math.max(1, viewportHeight))
             end
         end
     end)
 
-    -- Attach to the viewport's display container so mouse-wheel events bubble
-    -- from the trait rows without needing a separately constructed ScrollPane.
     local rootContainer = safeGet(viewport, "rootContainer")
     local wheelListener = safeGet(rootContainer, "onMouseWheel")
     if wheelListener ~= nil then
@@ -1426,71 +1527,40 @@ local function refreshPanel()
             availableCount = availableCount + 1
         end
     end
-    local footerY = panelHeight - 34
-    addText(panel, "Live features: " .. tostring(availableCount),
-        14, footerY, 115, 25, 10, CS.UnityEngine.Color(0.68, 0.65, 0.59, 1), nil)
-    addButton(panel, "Clear", 145, footerY, 55, 25, function()
+    local footerY = expandedHeight - 34
+    addText(body, "Live features: " .. tostring(availableCount),
+        14, footerY, 155, 25, 10, CS.UnityEngine.Color(0.68, 0.65, 0.59, 1), nil)
+    addButton(body, "Clear", 207, footerY, 58, 25, function()
         state.selected = {}
         state.traitScrollIndex = 0
         refreshTraitRowVisuals()
         applyFilter()
     end, false)
-    addButton(panel, "Close", 207, footerY, 58, 25, function()
-        destroyPanel()
-        if state.filterButtonLabel ~= nil then
-            state.filterButtonLabel.text = "Traits filter  ▾"
-        end
-    end, false)
-end
 
-local function ensureFilterButton()
-    if state.root == nil or state.filterButton ~= nil then
-        return
-    end
-    local rootWidth = tonumber(safeGet(state.root, "width")) or 1280
-    local rootHeight = tonumber(safeGet(state.root, "height")) or 720
-    local buttonWidth = 154
-    local buttonHeight = 30
-    local x = math.max(12, rootWidth - buttonWidth - 24)
-    local y = math.max(42, rootHeight * 0.085)
-
-    local background = CS.FairyGUI.GGraph()
-    background.name = "SpiritMasterTraitFilter.Button"
-    background:DrawRect(buttonWidth, buttonHeight, 1,
+    -- One header is the only persistent UI surface. Clicking it toggles the
+    -- embedded filter body and saves the choice for the next Hall visit.
+    local header = CS.FairyGUI.GGraph()
+    header:DrawRect(panelWidth, headerHeight, 1,
         CS.UnityEngine.Color(0.67, 0.53, 0.34, 1),
-        CS.UnityEngine.Color(0.12, 0.10, 0.08, 0.96))
-    background:SetXY(x, y)
-    background.touchable = true
-    state.root:AddChild(background)
-    background.onClick:Add(function(context)
+        CS.UnityEngine.Color(0.12, 0.10, 0.08, 0.98))
+    header:SetXY(0, 0)
+    header.touchable = true
+    panel:AddChild(header)
+    header.onClick:Add(function(context)
         stopUiEventPropagation(context)
         state.panelOpen = not state.panelOpen
-        if state.panelOpen then
-            refreshPanel()
-            if state.filterButtonLabel ~= nil then
-                state.filterButtonLabel.text = "Traits filter  ▴"
-            end
-        else
-            destroyPanel()
-            if state.filterButtonLabel ~= nil then
-                state.filterButtonLabel.text = "Traits filter  ▾"
-            end
-        end
+        savePanelState()
+        body.visible = state.panelOpen
+        panel:SetSize(panelWidth, state.panelOpen and expandedHeight or headerHeight)
+        panel:SetXY(x, state.panelOpen and expandedY or collapsedY)
     end)
 
-    local buttonText = "Traits filter  ▾"
-    local label = addText(state.root, buttonText, x, y, buttonWidth,
-        buttonHeight, 13, CS.UnityEngine.Color(0.94, 0.89, 0.80, 1), nil)
-    centerButtonLabel(label, x, y, buttonWidth, buttonHeight)
-    state.filterButton = background
-    state.filterButtonLabel = label
+    addText(panel, "Traits filter", 12, 0, panelWidth - 24, headerHeight,
+        14, CS.UnityEngine.Color(0.96, 0.87, 0.66, 1), nil)
 end
 
 local function removeFilterButton()
-    removeFromRoot(state.filterButton)
-    removeFromRoot(state.filterButtonLabel)
-    state.filterButton = nil
-    state.filterButtonLabel = nil
+    -- Kept as the Hall-cleanup entry point; the old separate trigger is gone.
     destroyPanel()
 end
 
@@ -1524,7 +1594,7 @@ local function leaveHall()
     state.wnd = nil
     state.eventWnd = nil
     state.eventShowing = false
-    state.panelAutoOpenPending = false
+    state.panelNeedsInitialRender = false
     state.root = nil
 end
 
@@ -1561,8 +1631,7 @@ local function updateHall()
         state.selected = {}
         state.mode = "AND"
         state.nextScan = 0
-        state.panelOpen = false
-        state.panelAutoOpenPending = true
+        state.panelNeedsInitialRender = true
     end
 
     if state.root == nil then
@@ -1580,8 +1649,6 @@ local function updateHall()
         loadFeatureRegistry()
     end
 
-    ensureFilterButton()
-
     local now = CS.UnityEngine.Time.unscaledTime
     if now < state.nextScan then
         return
@@ -1591,16 +1658,8 @@ local function updateHall()
     if syncCandidates(wnd) then
         local availabilityChanged = recalculateAvailability()
         applyFilter()
-        if state.panelAutoOpenPending then
-            -- Open once the first candidate scan has populated the available
-            -- and unavailable trait groups, so the first render is complete.
-            state.panelAutoOpenPending = false
-            state.panelOpen = true
-            if state.filterButtonLabel ~= nil then
-                state.filterButtonLabel.text = "Traits filter  ▴"
-            end
-            refreshPanel()
-        elseif state.panelOpen and availabilityChanged then
+        if state.panelNeedsInitialRender or availabilityChanged then
+            state.panelNeedsInitialRender = false
             refreshPanel()
         end
     end
@@ -1634,6 +1693,7 @@ function mod:OnInit()
     end
 
     loadFavorites()
+    loadPanelState()
     loadFeatureRegistry()
     logInfo("Loaded Lua-only trait filter. Waiting for the Spirit Master Hall.")
 end
@@ -1746,5 +1806,6 @@ function mod:OnRender(dt)
 end
 
 function mod:OnExit()
+    pcall(savePanelState)
     pcall(leaveHall)
 end
