@@ -622,10 +622,10 @@ local function addClickTarget(parent, x, y, w, h, onClick)
     graph:DrawRect(w, h, 0, transparentLine, transparentFill)
     graph:SetXY(x, y)
     graph.touchable = true
-    parent:AddChild(graph)
     graph.onClick:Add(function(context)
         onClick()
     end)
+    parent:AddChild(graph)
     return graph
 end
 
